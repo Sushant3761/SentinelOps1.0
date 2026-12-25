@@ -1,0 +1,183 @@
+name: sentinelops1
+
+x-app-env: &app-env
+  SENTINELOPS_DB_HOST: postgres
+  SENTINELOPS_DB_PORT: "5432"
+  SENTINELOPS_DB_NAME: ${SENTINELOPS_DB_NAME:-sentinelops}
+  SENTINELOPS_DB_USER: ${SENTINELOPS_DB_USER:-sentinelops}
+  SENTINELOPS_DB_PASSWORD: ${SENTINELOPS_DB_PASSWORD:?Set SENTINELOPS_DB_PASSWORD in local environment}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-worker-env: &worker-env
+  <<: *app-env
+  SENTINELOPS_QUEUE_BACKEND: ${SENTINELOPS_QUEUE_BACKEND:-postgres}
+  SENTINELOPS_POLL_SECONDS: ${SENTINELOPS_POLL_SECONDS:-3}
+  SENTINELOPS_BATCH_SIZE: ${SENTINELOPS_BATCH_SIZE:-1}
+  SENTINELOPS_VISIBILITY_SECONDS: ${SENTINELOPS_VISIBILITY_SECONDS:-60}
+  SENTINELOPS_LEASE_SECONDS: ${SENTINELOPS_LEASE_SECONDS:-60}
+  SENTINELOPS_MAX_ATTEMPTS: ${SENTINELOPS_MAX_ATTEMPTS:-5}
+  SENTINELOPS_RETRY_BACKOFF_SECONDS: ${SENTINELOPS_RETRY_BACKOFF_SECONDS:-1}
+  SENTINELOPS_RETRY_MAX_BACKOFF_SECONDS: ${SENTINELOPS_RETRY_MAX_BACKOFF_SECONDS:-60}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  SENTINELOPS_SQS_QUEUE_URL: ${SENTINELOPS_SQS_QUEUE_URL:-}
+  SENTINELOPS_SQS_DLQ_URL: ${SENTINELOPS_SQS_DLQ_URL:-}
+
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SENTINELOPS_DB_NAME:-sentinelops}
+      POSTGRES_USER: ${SENTINELOPS_DB_USER:-sentinelops}
+      POSTGRES_PASSWORD: ${SENTINELOPS_DB_PASSWORD:?Set SENTINELOPS_DB_PASSWORD in local environment}
+    ports:
+      - "127.0.0.1:${SENTINELOPS_DB_PORT:-5432}:5432"
+    volumes:
+      - sentinelops1_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentinelops:local
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      <<: *app-env
+    command: ["python", "-m", "alembic", "-c", "sentinelops/alembic.ini", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentinelops:local
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      <<: *app-env
+    command: ["python", "-m", "uvicorn", "sentinelops.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      # Localhost-only binding: current API has no authentication or TLS.
+      - "127.0.0.1:${SENTINELOPS_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3); assert r.status == 200",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentinelops:local
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      <<: *worker-env
+    command: ["python", "-m", "sentinelops.queue.dispatcher_cli"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from sentinelops.database.session import check_database_health, make_engine; from sentinelops.database.settings import DatabaseSettings; e = make_engine(DatabaseSettings.from_env().sqlalchemy_url); check_database_health(e); e.dispose()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sentinelops:local
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      <<: *worker-env
+      SENTINELOPS_EVIDENCE_BACKEND: ${SENTINELOPS_EVIDENCE_BACKEND:-disabled}
+      SENTINELOPS_ENABLED_COLLECTORS: ${SENTINELOPS_ENABLED_COLLECTORS:-aws.cloudwatch.alarm_metadata,aws.cloudwatch.metric_observations,aws.cloudwatch.alarm_history}
+      SENTINELOPS_EVIDENCE_TIMEOUT_SECONDS: ${SENTINELOPS_EVIDENCE_TIMEOUT_SECONDS:-10}
+      SENTINELOPS_EVIDENCE_TOTAL_TIMEOUT_SECONDS: ${SENTINELOPS_EVIDENCE_TOTAL_TIMEOUT_SECONDS:-30}
+      SENTINELOPS_EVIDENCE_MAX_ITEMS: ${SENTINELOPS_EVIDENCE_MAX_ITEMS:-25}
+      SENTINELOPS_EVIDENCE_MAX_PAYLOAD_BYTES: ${SENTINELOPS_EVIDENCE_MAX_PAYLOAD_BYTES:-65536}
+      SENTINELOPS_EVIDENCE_MAX_STRING_LENGTH: ${SENTINELOPS_EVIDENCE_MAX_STRING_LENGTH:-2048}
+      SENTINELOPS_EVIDENCE_LOOKBACK_MINUTES: ${SENTINELOPS_EVIDENCE_LOOKBACK_MINUTES:-60}
+      SENTINELOPS_EVIDENCE_LOOKAHEAD_MINUTES: ${SENTINELOPS_EVIDENCE_LOOKAHEAD_MINUTES:-10}
+      SENTINELOPS_ALLOWED_ACCOUNT_IDS: ${SENTINELOPS_ALLOWED_ACCOUNT_IDS:-}
+      SENTINELOPS_ALLOWED_REGIONS: ${SENTINELOPS_ALLOWED_REGIONS:-}
+      SENTINELOPS_INVESTIGATION_BACKEND: ${SENTINELOPS_INVESTIGATION_BACKEND:-disabled}
+      SENTINELOPS_INVESTIGATION_MODEL_ID: ${SENTINELOPS_INVESTIGATION_MODEL_ID:-fake-deterministic-v1}
+      SENTINELOPS_INVESTIGATION_TIMEOUT_SECONDS: ${SENTINELOPS_INVESTIGATION_TIMEOUT_SECONDS:-20}
+      SENTINELOPS_INVESTIGATION_LEASE_SECONDS: ${SENTINELOPS_INVESTIGATION_LEASE_SECONDS:-90}
+      SENTINELOPS_INVESTIGATION_MAX_ATTEMPTS: ${SENTINELOPS_INVESTIGATION_MAX_ATTEMPTS:-3}
+      SENTINELOPS_INVESTIGATION_MAX_VALIDATION_RETRIES: ${SENTINELOPS_INVESTIGATION_MAX_VALIDATION_RETRIES:-1}
+      SENTINELOPS_INVESTIGATION_MAX_PROMPT_BYTES: ${SENTINELOPS_INVESTIGATION_MAX_PROMPT_BYTES:-49152}
+      SENTINELOPS_INVESTIGATION_MAX_RESPONSE_BYTES: ${SENTINELOPS_INVESTIGATION_MAX_RESPONSE_BYTES:-65536}
+      SENTINELOPS_INVESTIGATION_MAX_REPORT_BYTES: ${SENTINELOPS_INVESTIGATION_MAX_REPORT_BYTES:-65536}
+      SENTINELOPS_INVESTIGATION_OWNER: ${SENTINELOPS_INVESTIGATION_OWNER:-sentinelops-worker}
+    command: ["python", "-m", "sentinelops.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "from sentinelops.database.session import check_database_health, make_engine; from sentinelops.database.settings import DatabaseSettings; e = make_engine(DatabaseSettings.from_env().sqlalchemy_url); check_database_health(e); e.dispose()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+volumes:
+  sentinelops1_postgres_data:

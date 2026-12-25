@@ -1,6 +1,6 @@
 PYTHON ?= python
 COMPOSE_PROJECT ?= sentinelops1
-COMPOSE_FILE ?= sentinelops/docker-compose.yml
+COMPOSE_FILE ?= docker-compose.yml
 ALEMBIC_INI ?= sentinelops/alembic.ini
 
 .PHONY: help install compile migrate-heads migrate test up down api dispatcher worker
