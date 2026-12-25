@@ -1,0 +1,59 @@
+# Python / virtual environments
+**/__pycache__/
+__pycache__/
+**/*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+
+# Testing / caches / coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Packaging / build outputs
+**/*.egg-info/
+*.egg-info/
+.eggs/
+build/
+dist/
+*.whl
+wheels/
+
+# Git / CI / docs not needed in runtime image
+.git/
+.gitignore
+.github/
+docs/
+CONTRIBUTING.md
+SECURITY.md
+Makefile
+
+# Secrets / local environment / databases
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+
+# Tests and Compose files
+sentinelops/tests/
+docker-compose.yml
+sentinelops/docker-compose.yml
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
