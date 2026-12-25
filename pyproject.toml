@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentinelops"
+version = "0.2.0"
+description = "AI-assisted cloud incident ingestion, evidence collection, and grounded investigation platform."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+maintainers = [
+    { name = "SentinelOps Maintainers" },
+]
+dependencies = [
+    "fastapi==0.115.12",
+    "pydantic==2.11.5",
+    "SQLAlchemy==2.0.41",
+    "alembic==1.16.1",
+    "psycopg[binary]==3.3.10",
+    "uvicorn[standard]==0.34.3",
+]
+
+[project.optional-dependencies]
+aws = [
+    "boto3==1.43.97",
+]
+dev = [
+    "pytest==8.4.0",
+    "httpx==0.28.1",
+]
+
+[project.urls]
+Repository = "https://github.com/Sushant3761/SentinelOps"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["sentinelops*"]
+exclude = ["sentinelops.tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["sentinelops/tests"]
+pythonpath = ["."]
+addopts = "-ra"

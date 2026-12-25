@@ -1,0 +1,19 @@
+{
+  "version": "0",
+  "id": "b7c5d3ef-2d91-4b55-93cc-52deca7b4e71",
+  "detail-type": "CloudWatch Alarm State Change",
+  "source": "aws.cloudwatch",
+  "account": "123456789012",
+  "time": "2026-11-03T14:32:18Z",
+  "region": "us-east-1",
+  "resources": [
+    "arn:aws:cloudwatch:us-east-1:123456789012:alarm:payments-api-5xx-rate"
+  ],
+  "detail": {
+    "alarmName": "payments-api-5xx-rate",
+    "state": {
+      "value": "ALARM",
+      "reason": "Threshold Crossed: 5xx rate exceeded 3 percent for 2 datapoints."
+    }
+  }
+}

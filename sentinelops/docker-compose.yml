@@ -1,0 +1,23 @@
+name: sentinelops1
+
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SENTINELOPS_DB_NAME:-sentinelops}
+      POSTGRES_USER: ${SENTINELOPS_DB_USER:-sentinelops}
+      POSTGRES_PASSWORD: ${SENTINELOPS_DB_PASSWORD:?Set SENTINELOPS_DB_PASSWORD in local environment}
+    ports:
+      - "127.0.0.1:${SENTINELOPS_DB_PORT:-5432}:5432"
+    volumes:
+      - sentinelops1_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  sentinelops1_postgres_data:

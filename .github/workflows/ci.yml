@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-checks:
+    name: Compile, Alembic heads & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            sentinelops/requirements.txt
+            sentinelops/requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r sentinelops/requirements-dev.txt
+          python -m pip install --no-deps -e .
+
+      - name: Byte-compile sentinelops
+        run: python -m compileall -q sentinelops
+
+      - name: Verify single Alembic head
+        run: python -m alembic -c sentinelops/alembic.ini heads
+
+      - name: Run unit tests
+        run: python -m pytest sentinelops/tests
+
+  postgres-integration:
+    name: Migrations & PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.9-alpine
+        env:
+          POSTGRES_DB: sentinelops_test
+          POSTGRES_USER: sentinelops_ci
+          POSTGRES_PASSWORD: ci-ephemeral-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U sentinelops_ci -d sentinelops_test"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      SENTINELOPS_DB_HOST: 127.0.0.1
+      SENTINELOPS_DB_PORT: "5432"
+      SENTINELOPS_DB_NAME: sentinelops_test
+      SENTINELOPS_DB_USER: sentinelops_ci
+      SENTINELOPS_DB_PASSWORD: ci-ephemeral-password
+      SENTINELOPS_TEST_DATABASE_URL: postgresql+psycopg://sentinelops_ci:ci-ephemeral-password@127.0.0.1:5432/sentinelops_test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            sentinelops/requirements.txt
+            sentinelops/requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r sentinelops/requirements-dev.txt
+          python -m pip install --no-deps -e .
+
+      - name: Verify Alembic upgrade/downgrade cycle on sentinelops_test
+        run: |
+          python -m alembic -c sentinelops/alembic.ini upgrade head
+          python -m alembic -c sentinelops/alembic.ini current
+          python -m alembic -c sentinelops/alembic.ini downgrade base
+          python -m alembic -c sentinelops/alembic.ini upgrade head
+
+      - name: Run full test suite (unit + PostgreSQL integration)
+        run: python -m pytest sentinelops/tests

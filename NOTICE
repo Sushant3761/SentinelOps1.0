@@ -1,0 +1,46 @@
+SentinelOps Attribution and Notice
+===================================
+
+SentinelOps (`sentinelops/`, its design documentation under `docs/`, and
+standalone repository configuration) is maintained at:
+
+  https://github.com/Sushant3761/SentinelOps
+
+Upstream / Baseline Provenance (MIT License)
+--------------------------------------------
+
+This repository originated as an extraction from the MIT-licensed Beacon
+project and retains attribution to the original baseline:
+
+  Copyright (c) 2026 Prashant Thakur
+  Original repository: https://github.com/Prashant-thakur77/Beacon
+  Baseline commit: 66a8ea8
+
+The full MIT License text preserving the original copyright notice is
+retained verbatim in `LICENSE`.
+
+Extracted Repository Contents
+-----------------------------
+
+This standalone repository includes:
+
+- `sentinelops/` — the SentinelOps application package, migrations, and tests
+- `docs/` — SentinelOps architecture, design, and historical audit documents
+- Standalone root repository configuration, documentation, and CI files
+
+Legacy Beacon application and infrastructure files from the upstream
+repository — such as `src/beacon/`, `web/`, inherited top-level `tests/`,
+`scripts/`, `demo/`, `video/`, CloudFormation templates (`template.yaml`,
+`remediation-template.yaml`, `console-template.yaml`, `voice-template.yaml`),
+legacy `Dockerfile`, `Dockerfile.agent`, `Makefile`, `pyproject.toml`,
+`uv.lock`, `requirements/`, legacy `.github/` workflows, and unrelated
+Beacon documentation under `docs/` — are NOT included in this extracted
+repository.
+
+Authorship & Licensing Clarity
+------------------------------
+
+Original Beacon baseline work and the preserved MIT license notice are
+attributed to Prashant Thakur and are not claimed as originally authored by
+Sushant. SentinelOps modules under `sentinelops/` have no runtime imports
+from `src/beacon/` and are developed independently as a standalone package.
