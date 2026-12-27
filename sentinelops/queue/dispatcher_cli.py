@@ -5,7 +5,7 @@ import os
 import signal
 import threading
 
-from sentinelops.database.session import make_engine, make_session_factory
+from sentinelops.database.session import make_engine_from_settings, make_session_factory
 from sentinelops.database.settings import DatabaseSettings
 from sentinelops.queue.dispatcher import OutboxDispatcher, OutboxPublishError
 from sentinelops.queue.postgres import PostgresQueue
@@ -41,7 +41,7 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     config = QueueSettings.from_env()
-    engine = make_engine(DatabaseSettings.from_env().sqlalchemy_url)
+    engine = make_engine_from_settings(DatabaseSettings.from_env())
     sessions = make_session_factory(engine)
     if config.backend == "postgres":
         target = PostgresQueue(

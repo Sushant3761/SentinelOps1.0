@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from sentinelops.config.settings import ApiSecuritySettings
 from sentinelops.database.models import (
     AuditEvent,
     Base,
@@ -593,7 +594,7 @@ def test_disabled_backend_is_noop_and_no_post_endpoint_exists(database):
     assert outcome.run_status == "skipped_disabled"
     assert outcome.run_id is None
 
-    client = TestClient(create_app(sessions))
+    client = TestClient(create_app(sessions, security_settings=ApiSecuritySettings.for_testing()))
     assert client.post(f"/api/v1/incidents/{inc_id}/investigations").status_code == 405
 
 
@@ -626,7 +627,7 @@ class _StubCollector:
 
 def test_end_to_end_ingest_dispatch_worker_evidence_investigation_and_get_api(database, raw_event):
     _, sessions = database
-    client = TestClient(create_app(sessions))
+    client = TestClient(create_app(sessions, security_settings=ApiSecuritySettings.for_testing()))
     ingested = client.post("/api/v1/events/cloudwatch", json=raw_event)
     assert ingested.status_code == 200
     incident_id = ingested.json()["incident_id"]

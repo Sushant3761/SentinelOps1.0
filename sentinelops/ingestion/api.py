@@ -1,23 +1,33 @@
-"""FastAPI route for validating and accepting CloudWatch alarm events."""
+"""FastAPI application with central scoped API-key auth, limits, and read/ingest routes."""
 
 import hashlib
 import logging
 from typing import Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, sessionmaker
 
+from sentinelops.config.settings import ApiSecuritySettings, SecurityConfigurationError
 from sentinelops.database.repository import IncidentRepository
 from sentinelops.database.session import get_session
 from sentinelops.evidence.repository import EvidenceRepository
-from sentinelops.investigation.repository import InvestigationRepository
-from sentinelops.ingestion.normalizer import normalize_cloudwatch_event
 from sentinelops.incidents.schemas import IncidentCreateRequest, IngestionResponse
 from sentinelops.incidents.service import PersistentIncidentService
+from sentinelops.ingestion.normalizer import normalize_cloudwatch_event
+from sentinelops.ingestion.security import (
+    InProcessRateLimiter,
+    RateLimitMiddleware,
+    RequestBodyLimitMiddleware,
+    SecurityHeadersMiddleware,
+    make_auth_dependency,
+)
+from sentinelops.investigation.repository import InvestigationRepository
 
 logger = logging.getLogger("sentinelops.ingestion")
 
@@ -83,12 +93,58 @@ def _serialize_investigation_finding(finding: Any) -> dict[str, Any]:
     }
 
 
-def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
-    app = FastAPI(title="SentinelOps Ingestion", version="0.2.0")
+def create_app(
+    session_factory: sessionmaker[Session],
+    *,
+    lifespan=None,
+    security_settings: ApiSecuritySettings | None = None,
+    rate_limiter: InProcessRateLimiter | None = None,
+) -> FastAPI:
+    if security_settings is None:
+        raise SecurityConfigurationError(
+            "security_settings is required; pass ApiSecuritySettings explicitly"
+        )
+
+    docs_url = "/docs" if security_settings.enable_docs else None
+    redoc_url = "/redoc" if security_settings.enable_docs else None
+    openapi_url = "/openapi.json" if security_settings.enable_docs else None
+
+    app = FastAPI(
+        title="SentinelOps Ingestion",
+        version="0.2.0",
+        lifespan=lifespan,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+    )
     service = PersistentIncidentService(IncidentRepository())
     evidence_repo = EvidenceRepository()
     investigation_repo = InvestigationRepository()
     app.state.session_factory = session_factory
+    app.state.security_settings = security_settings
+
+    # Middleware order: Starlette runs the last-added middleware outermost.
+    # Request flow: SecurityHeaders -> CORS -> RateLimit -> RequestBodyLimit -> routes.
+    limiter = rate_limiter or InProcessRateLimiter(
+        max_buckets=security_settings.rate_limit_max_buckets
+    )
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=security_settings.max_request_bytes,
+    )
+    app.add_middleware(RateLimitMiddleware, settings=security_settings, limiter=limiter)
+    if security_settings.allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(security_settings.allowed_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        )
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        production=(security_settings.env == "production"),
+    )
 
     def session_dependency():
         yield from get_session(session_factory)
@@ -107,6 +163,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             content={"status": "ok", "database": "ok"},
         )
 
+    # Public health endpoints (unauthenticated and exempt from rate limiting).
     @app.get("/health/live")
     def health_live() -> dict[str, str]:
         return {"status": "alive"}
@@ -119,8 +176,21 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
     def health(session: Session = Depends(session_dependency)) -> JSONResponse:
         return _readiness_response(session)
 
-    @app.post("/api/v1/events/cloudwatch", response_model=IngestionResponse)
-    def ingest_cloudwatch(payload: dict[str, Any], session: Session = Depends(session_dependency)) -> IngestionResponse:
+    # Centrally protected routers ensure no /api/v1/* route can accidentally become public.
+    ingest_router = APIRouter(
+        prefix="/api/v1",
+        dependencies=[Depends(make_auth_dependency(security_settings, "ingest"))],
+    )
+    read_router = APIRouter(
+        prefix="/api/v1",
+        dependencies=[Depends(make_auth_dependency(security_settings, "read"))],
+    )
+
+    @ingest_router.post("/events/cloudwatch", response_model=IngestionResponse)
+    def ingest_cloudwatch(
+        payload: dict[str, Any],
+        session: Session = Depends(session_dependency),
+    ) -> IngestionResponse:
         try:
             event = normalize_cloudwatch_event(payload)
         except ValidationError as exc:
@@ -136,13 +206,26 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
 
         key = deduplication_key(event)
         try:
-            result = service.create_from_event(session, IncidentCreateRequest(event=event, idempotency_key=key))
+            result = service.create_from_event(
+                session, IncidentCreateRequest(event=event, idempotency_key=key)
+            )
+        except DataError as exc:
+            logger.warning(
+                "incident persistence rejected invalid data",
+                extra={"event_id": event.event_id, "deduplication_key": key},
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Event data failed persistence constraints"},
+            ) from exc
         except Exception as exc:
             logger.exception(
                 "incident persistence failed",
                 extra={"event_id": event.event_id, "deduplication_key": key},
             )
-            raise HTTPException(status_code=503, detail={"message": "Incident persistence unavailable"}) from exc
+            raise HTTPException(
+                status_code=503, detail={"message": "Incident persistence unavailable"}
+            ) from exc
         return IngestionResponse(
             event_id=event.event_id,
             deduplication_key=key,
@@ -151,7 +234,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             message="Event already processed" if result.duplicate else "Incident created",
         )
 
-    @app.get("/api/v1/incidents/{incident_id}")
+    @read_router.get("/incidents/{incident_id}")
     def get_incident(
         incident_id: UUID,
         session: Session = Depends(session_dependency),
@@ -193,7 +276,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             "latest_evidence_run": run_summary,
         }
 
-    @app.get("/api/v1/incidents/{incident_id}/evidence")
+    @read_router.get("/incidents/{incident_id}/evidence")
     def get_incident_evidence(
         incident_id: UUID,
         limit: int = Query(default=50, ge=1, le=200),
@@ -239,7 +322,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             ],
         }
 
-    @app.get("/api/v1/incidents/{incident_id}/investigations")
+    @read_router.get("/incidents/{incident_id}/investigations")
     def list_incident_investigations(
         incident_id: UUID,
         limit: int = Query(default=20, ge=1, le=100),
@@ -266,7 +349,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             "items": [_serialize_investigation_run(run) for run in runs],
         }
 
-    @app.get("/api/v1/incidents/{incident_id}/investigation")
+    @read_router.get("/incidents/{incident_id}/investigation")
     def get_latest_incident_investigation(
         incident_id: UUID,
         session: Session = Depends(session_dependency),
@@ -288,7 +371,7 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             "findings": [_serialize_investigation_finding(f) for f in findings],
         }
 
-    @app.get("/api/v1/investigations/{run_id}")
+    @read_router.get("/investigations/{run_id}")
     def get_investigation_run(
         run_id: UUID,
         session: Session = Depends(session_dependency),
@@ -306,4 +389,6 @@ def create_app(session_factory: sessionmaker[Session]) -> FastAPI:
             "findings": [_serialize_investigation_finding(f) for f in findings],
         }
 
+    app.include_router(ingest_router)
+    app.include_router(read_router)
     return app

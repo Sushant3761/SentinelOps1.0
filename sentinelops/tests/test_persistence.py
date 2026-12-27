@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from sentinelops.config.settings import ApiSecuritySettings
 from sentinelops.database.models import (
     Base,
     EventRecord,
@@ -169,7 +170,7 @@ def test_transaction_rollback(database, raw_event):
 
 def test_api_accepted_duplicate_and_database_failure(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     first = client.post("/api/v1/events/cloudwatch", json=raw_event)
     second = client.post("/api/v1/events/cloudwatch", json=raw_event)
     assert first.status_code == second.status_code == 200
@@ -662,7 +663,7 @@ def test_end_to_end_cloudwatch_to_processed_event(database, raw_event):
     from sentinelops.worker import EventWorker
 
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
 
     first = client.post("/api/v1/events/cloudwatch", json=raw_event)
     duplicate = client.post("/api/v1/events/cloudwatch", json=raw_event)
