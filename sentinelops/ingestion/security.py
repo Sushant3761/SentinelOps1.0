@@ -259,6 +259,23 @@ class InProcessRateLimiter:
             return len(self._buckets)
 
 
+def _client_ip(scope, settings: ApiSecuritySettings) -> str:
+    """Extract caller IP, trusting right-most X-Forwarded-For hop only when configured."""
+    raw_headers = scope.get("headers", [])
+    if settings.trust_proxy_headers:
+        xff_values = [
+            v.decode("latin-1").strip()
+            for k, v in raw_headers
+            if k.lower() == b"x-forwarded-for" and v.strip()
+        ]
+        if xff_values:
+            hops = [h.strip() for h in xff_values[-1].split(",") if h.strip()]
+            if hops:
+                return hops[-1]
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+
 def _client_identifier(scope, settings: ApiSecuritySettings) -> tuple[str, str]:
     """Return (rate_scope, raw_identifier) without trusting X-Forwarded-For unless enabled."""
     method = scope.get("method", "GET").upper()
@@ -280,25 +297,11 @@ def _client_identifier(scope, settings: ApiSecuritySettings) -> tuple[str, str]:
         if settings.read_api_key and _constant_time_equals(credential, settings.read_api_key):
             return rate_scope, "key:read"
 
-    if settings.trust_proxy_headers:
-        xff_values = [
-            v.decode("latin-1").strip()
-            for k, v in raw_headers
-            if k.lower() == b"x-forwarded-for" and v.strip()
-        ]
-        if xff_values:
-            # Take the right-most hop appended by the trusted proxy edge.
-            hops = [h.strip() for h in xff_values[-1].split(",") if h.strip()]
-            if hops:
-                return rate_scope, f"ip:{hops[-1]}"
-
-    client = scope.get("client")
-    host = client[0] if client else "unknown"
-    return rate_scope, f"ip:{host}"
+    return rate_scope, f"ip:{_client_ip(scope, settings)}"
 
 
 class RateLimitMiddleware:
-    """Pure ASGI middleware applying the bounded in-process limiter to /api/v1/* routes."""
+    """Pure ASGI middleware applying the bounded in-process limiter to API routes."""
 
     def __init__(self, app, *, settings: ApiSecuritySettings, limiter: InProcessRateLimiter) -> None:
         self.app = app
@@ -310,16 +313,24 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if path in _HEALTH_PATHS or not path.startswith("/api/v1/"):
+        is_demo = path.startswith("/api/demo/")
+        is_system = path.startswith("/api/system/")
+        if path in _HEALTH_PATHS or not (path.startswith("/api/v1/") or is_demo or is_system):
             await self.app(scope, receive, send)
             return
 
-        rate_scope, raw_id = _client_identifier(scope, self.settings)
-        limit = (
-            self.settings.ingest_rate_limit_per_minute
-            if rate_scope == "ingest"
-            else self.settings.read_rate_limit_per_minute
-        )
+        if is_demo or is_system:
+            method = scope.get("method", "GET").upper()
+            rate_scope = "demo_ingest" if (is_demo and method == "POST") else "demo_read"
+            raw_id = f"ip:{_client_ip(scope, self.settings)}"
+            limit = 30 if rate_scope == "demo_ingest" else 120
+        else:
+            rate_scope, raw_id = _client_identifier(scope, self.settings)
+            limit = (
+                self.settings.ingest_rate_limit_per_minute
+                if rate_scope == "ingest"
+                else self.settings.read_rate_limit_per_minute
+            )
         bucket_key = self.limiter.fingerprint(rate_scope, raw_id)
         allowed, remaining, retry_after = self.limiter.allow(bucket_key, limit)
         if not allowed:
@@ -358,7 +369,16 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        is_api = path.startswith("/api/v1/")
+        is_api = (
+            path.startswith("/api/v1/")
+            or path.startswith("/api/demo/")
+            or path.startswith("/api/system/")
+        )
+        is_ui = (
+            path in {"/", "/dashboard", "/incidents", "/ingest"}
+            or path.startswith("/incidents/")
+            or path.startswith("/static/")
+        )
 
         async def _send_with_headers(message):
             if message["type"] == "http.response.start":
@@ -370,6 +390,15 @@ class SecurityHeadersMiddleware:
                 if is_api:
                     headers.append((b"cache-control", b"no-store"))
                     headers.append((b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"))
+                elif is_ui:
+                    headers.append(
+                        (
+                            b"content-security-policy",
+                            b"default-src 'self'; script-src 'self'; style-src 'self'; "
+                            b"img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+                            b"object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+                        )
+                    )
                 if self.production:
                     headers.append(
                         (b"strict-transport-security", b"max-age=31536000; includeSubDomains")
