@@ -46,7 +46,14 @@ The route currently returns 200 for both accepted and duplicate outcomes. Contra
 
 ## Security considerations
 
-The route currently has no authentication and is intended for local development/tests. Before production, authenticate the EventBridge-to-API path or prefer a private AWS integration; validate account/region/source against deployment configuration; enforce request body limits and rate limits; avoid logging full payloads; redact sensitive descriptions; validate resource ARN shape and allowlisted services; and protect queue/database credentials through workload identity and a secrets manager. CORS is not an API security control. Raw event retention should be a deliberate privacy and audit decision.
+All `/api/v1/*` routes now enforce fail-closed scoped API-key authentication (`SENTINELOPS_AUTH_ENABLED=true` required in `production`) with separate `ingest` and `read` keys (`>= 32` characters, distinct in production) presented via `X-API-Key` or `Authorization: Bearer` headers (never query parameters). Constant-time UTF-8 `hmac.compare_digest` comparisons, strict duplicate/conflicting/non-ASCII header rejection (`401`), strict ASCII `Content-Length` and streamed body limits (`400`/`413`), bounded per-process sliding-window rate limiting with HMAC-SHA256 bucket fingerprinting (`429`), strict API CSP (`default-src 'none'`), `Cache-Control: no-store`, and HSTS in production are enforced centrally in `sentinelops/ingestion/security.py`.
+
+Public endpoints outside `/api/v1/*` are strictly limited to:
+- Health & readiness: `GET /health`, `GET /health/live`, `GET /health/ready`
+- Non-secret runtime capabilities: `GET /api/system/capabilities` (rate-limited, allowlisted booleans/strings only)
+- Isolated Demo Mode: `/api/demo/*` (ephemeral in-memory store, explicitly tagged `data_label: "DEMO DATA"`, zero PostgreSQL access, zero background jobs, zero AWS calls, separate IP rate limits)
+
+Additional production hardening items still recommended before high-volume external AWS traffic include private EventBridge/VPC integration or workload identity, distributed rate limiting across replicas, account/region allowlists, ARN shape validation, and explicit PII/description redaction policies. CORS is not an API security control.
 
 ## Dependency choices
 
