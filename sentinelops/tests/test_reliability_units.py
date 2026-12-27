@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
+from sentinelops.config.settings import ApiSecuritySettings
 from sentinelops.ingestion.api import create_app
 from sentinelops.ingestion.normalizer import normalize_cloudwatch_event
 from sentinelops.queue.contracts import LeaseLostError, QueueMessage
@@ -252,7 +253,9 @@ def test_api_returns_503_and_logs_without_exposing_internal_error(caplog, monkey
     import sentinelops.ingestion.api as api_mod
 
     monkeypatch.setattr(api_mod, "IncidentRepository", _BoomRepo)
-    client = TestClient(create_app(_FakeSessionFactory()))
+    client = TestClient(
+        create_app(_FakeSessionFactory(), security_settings=ApiSecuritySettings.for_testing())
+    )
 
     with caplog.at_level(logging.ERROR, logger="sentinelops.ingestion"):
         response = client.post("/api/v1/events/cloudwatch", json=raw)
@@ -307,7 +310,7 @@ def test_worker_main_configures_logging(monkeypatch):
         "from_env",
         classmethod(lambda cls: cls("127.0.0.1", 5432, "sentinelops_test", "u", "p")),
     )
-    monkeypatch.setattr(session_mod, "make_engine", lambda _url: _FakeEngine())
+    monkeypatch.setattr(session_mod, "make_engine", lambda _url, **_kw: _FakeEngine())
     monkeypatch.setattr(session_mod, "make_session_factory", lambda _e: _FakeSessionFactory())
     monkeypatch.setattr(pg_mod, "PostgresQueue", lambda *a, **kw: _FakeQueue([]))
     monkeypatch.setattr(worker_mod.EventWorker, "run", lambda self, _poll: None)

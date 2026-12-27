@@ -139,14 +139,14 @@ def main() -> int:
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    from sentinelops.database.session import make_engine, make_session_factory
+    from sentinelops.database.session import make_engine_from_settings, make_session_factory
     from sentinelops.database.settings import DatabaseSettings
     from sentinelops.queue.postgres import PostgresQueue
     from sentinelops.queue.settings import QueueSettings
     from sentinelops.queue.sqs import SQSQueue
 
     config = QueueSettings.from_env()
-    engine = make_engine(DatabaseSettings.from_env().sqlalchemy_url)
+    engine = make_engine_from_settings(DatabaseSettings.from_env())
     sessions = make_session_factory(engine)
     if config.backend == "postgres":
         queue = PostgresQueue(sessions, lease_seconds=config.lease_seconds, max_attempts=config.max_attempts,

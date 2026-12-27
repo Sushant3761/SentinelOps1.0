@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from sentinelops.config.settings import ApiSecuritySettings
 from sentinelops.database.models import (
     AuditEvent,
     Base,
@@ -144,7 +145,7 @@ def _make_service(factory, cw_client, **setting_overrides):
 
 def test_evidence_end_to_end_cloudwatch_to_evidence_ready_and_api(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     cw = _ScriptedCloudWatch(
         describe_seq=[_alarm_response(raw_event)],
         metrics_seq=[_metrics_response()],
@@ -198,7 +199,7 @@ def test_evidence_end_to_end_cloudwatch_to_evidence_ready_and_api(database, raw_
 
 def test_evidence_duplicate_delivery_is_idempotent(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     cw = _ScriptedCloudWatch(
@@ -227,7 +228,7 @@ def test_evidence_duplicate_delivery_is_idempotent(database, raw_event):
 
 def test_evidence_partial_retry_preserves_succeeded_items_and_skips_them(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     cw = _ScriptedCloudWatch(
@@ -262,7 +263,7 @@ def test_evidence_partial_retry_preserves_succeeded_items_and_skips_them(databas
 
 def test_evidence_partial_permanent_failure_never_marks_ready(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     cw = _ScriptedCloudWatch(
@@ -291,7 +292,7 @@ def test_evidence_partial_permanent_failure_never_marks_ready(database, raw_even
 
 def test_evidence_all_failed_marks_evidence_failed(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     cw = _ScriptedCloudWatch(
@@ -311,7 +312,7 @@ def test_evidence_all_failed_marks_evidence_failed(database, raw_event):
 
 def test_evidence_unsupported_source_marks_evidence_unsupported(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     cfg = EvidenceSettings.from_env({"SENTINELOPS_EVIDENCE_BACKEND": "aws"})
@@ -329,7 +330,7 @@ def test_evidence_unsupported_source_marks_evidence_unsupported(database, raw_ev
 
 def test_evidence_upsert_never_overwrites_collected_with_failure(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     incident_id = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["incident_id"]
     repo = EvidenceRepository()
 
@@ -379,7 +380,7 @@ def test_evidence_upsert_never_overwrites_collected_with_failure(database, raw_e
 
 def test_evidence_collector_timeout_and_untrusted_text_sanitization(database, raw_event):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     key = client.post("/api/v1/events/cloudwatch", json=raw_event).json()["deduplication_key"]
 
     class _SlowCloudWatch:
@@ -422,7 +423,7 @@ def test_evidence_collector_timeout_and_untrusted_text_sanitization(database, ra
 
 def test_api_incident_and_evidence_not_found_and_validation(database):
     _, factory = database
-    client = TestClient(create_app(factory))
+    client = TestClient(create_app(factory, security_settings=ApiSecuritySettings.for_testing()))
     missing = str(uuid4())
     assert client.get(f"/api/v1/incidents/{missing}").status_code == 404
     assert client.get(f"/api/v1/incidents/{missing}/evidence").status_code == 404
@@ -441,7 +442,7 @@ def test_health_separates_liveness_from_readiness_on_db_failure():
         def execute(self, _stmt):
             raise OperationalError("SELECT 1", {}, Exception("sensitive-db-secret"))
 
-    client = TestClient(create_app(lambda: _BrokenSession()))
+    client = TestClient(create_app(lambda: _BrokenSession(), security_settings=ApiSecuritySettings.for_testing()))
     live = client.get("/health/live")
     assert live.status_code == 200
     assert live.json() == {"status": "alive"}

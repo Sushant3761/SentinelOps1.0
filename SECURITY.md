@@ -2,9 +2,11 @@
 
 ## Current Security Posture
 
-SentinelOps (Phases 1–4) is a **local-development / pre-production** platform:
+SentinelOps includes fail-closed API security controls for deployment behind a TLS-terminating reverse proxy:
 
-- HTTP endpoints currently have **no authentication, RBAC, TLS termination, or rate limiting**. Do **not** expose the API directly to the public internet or untrusted networks.
+- `/api/v1/*` endpoints enforce scoped constant-time API-key authentication (`X-API-Key` or `Authorization: Bearer`) with separate `ingest` and `read` keys. Duplicate, conflicting, malformed, and non-ASCII auth headers are rejected with HTTP 401. Health endpoints (`/health`, `/health/live`, `/health/ready`) remain public.
+- In `SENTINELOPS_ENV=production`, authentication cannot be disabled, both keys must be distinct and at least 32 characters, wildcard CORS (`*`) is rejected, API docs default to disabled, and HSTS is enabled. Always set `SENTINELOPS_ENV=production` explicitly in deployed environments.
+- Request body size limits, security response headers (including on middleware `400`/`413`/`429` responses), and a bounded **per-process (non-distributed)** sliding-window rate limiter are enforced. TLS termination should be handled by the hosting platform or reverse proxy.
 - External backends (`SENTINELOPS_EVIDENCE_BACKEND` and `SENTINELOPS_INVESTIGATION_BACKEND`) default to `disabled`.
 - Evidence collectors are read-only and enforce size/timeout limits and payload sanitization.
 - Investigation reports enforce strict `extra="forbid"` schemas, `UNTRUSTED_DATA_ONLY` prompt isolation, incident-scoped evidence-ID grounding, and `read_only: Literal[True]` on diagnostic next steps.
