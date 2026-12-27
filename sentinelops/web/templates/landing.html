@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentinelOps — Incident Ingestion &amp; Grounded Investigation</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="/">
+        <img class="brand-mark" src="/static/favicon.svg" alt="" width="28" height="28">
+        <span>SentinelOps</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="/" class="active" aria-current="page">Overview</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/incidents">Incidents</a>
+        <a href="/ingest">Ingest</a>
+      </nav>
+      <div class="nav-right">
+        <a class="btn btn-sm" href="https://github.com/Sushant3761/SentinelOps1.0" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-primary btn-sm" href="/dashboard">Open Live Demo</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container">
+    <section class="hero">
+      <div class="hero-badge" aria-live="polite">
+        <span id="hero-status-dot" class="dot"></span>
+        <span id="hero-status-text">Checking live API status…</span>
+      </div>
+      <h1><span class="hero-gradient">Reliable cloud incident ingestion, outbox queueing &amp; grounded investigation</span></h1>
+      <p>
+        SentinelOps turns raw AWS CloudWatch alarm events into durable, deduplicated incidents backed by a PostgreSQL transactional outbox, lease-safe worker queues, bounded read-only evidence collection, and strictly validated investigation reports.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/dashboard">Explore Live Demo (No API Key)</a>
+        <a class="btn" href="/ingest">Try Sample Event Ingestion</a>
+        <a class="btn" href="https://github.com/Sushant3761/SentinelOps1.0" target="_blank" rel="noopener noreferrer">View Source on GitHub</a>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2 class="section-title">System Architecture</h2>
+      <p class="section-lead">Single-URL FastAPI web application with fail-closed API security and an isolated in-memory demo store for safe recruiter exploration.</p>
+      <div class="arch-frame">
+        <img src="/static/architecture.svg" alt="SentinelOps architecture diagram showing single-URL FastAPI service, PostgreSQL transactional outbox, dispatcher, durable queue, worker, evidence collectors, and investigation engine">
+      </div>
+    </section>
+
+    <section class="section">
+      <h2 class="section-title">Core Engineering Highlights</h2>
+      <div class="grid grid-3">
+        <div class="card">
+          <h3>Atomic Transactional Outbox</h3>
+          <p class="muted">Every accepted CloudWatch event writes <code>incidents</code>, <code>event_records</code>, and <code>outbox_messages</code> inside one PostgreSQL transaction for at-least-once delivery without dual-write races.</p>
+        </div>
+        <div class="card">
+          <h3>SHA-256 Idempotency</h3>
+          <p class="muted">Deduplication keys derived from <code>account:region:source:event_id</code> are enforced by unique constraints so retries return <code>duplicate</code> without creating extra rows.</p>
+        </div>
+        <div class="card">
+          <h3>Lease &amp; Clock-Skew Safety</h3>
+          <p class="muted"><code>OutboxDispatcher</code> and <code>PostgresQueue</code> use PostgreSQL <code>func.now()</code> and <code>FOR UPDATE SKIP LOCKED</code> so stale workers cannot overwrite newer leases.</p>
+        </div>
+        <div class="card">
+          <h3>Fail-Closed API Security</h3>
+          <p class="muted">Production refuses to start without distinct 32+ char <code>INGEST</code> and <code>READ</code> keys. Constant-time UTF-8 comparison, duplicate/non-ASCII header rejection, body limits, strict CSP, and HSTS.</p>
+        </div>
+        <div class="card">
+          <h3>Bounded Evidence Collection</h3>
+          <p class="muted">Three read-only CloudWatch collectors with static allowlist registry, secret redaction, payload caps, and per-collector timeouts. Mock-tested; defaults to <code>disabled</code>.</p>
+        </div>
+        <div class="card">
+          <h3>Grounded Report Contracts</h3>
+          <p class="muted">Strict Pydantic report schemas (<code>extra="forbid"</code>), prompt-injection isolation, cited evidence-ID validation, and <code>read_only: true</code> diagnostic steps. Uses deterministic fake gateway (no live LLM).</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section grid grid-2">
+      <div class="card">
+        <h2>Live Runtime Capabilities</h2>
+        <p class="muted">Fetched directly from <code>/api/system/capabilities</code>. Honest status of what is enabled versus disabled in this deployment.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Component</th><th>Current Status</th></tr>
+            </thead>
+            <tbody id="capabilities-body">
+              <tr><td colspan="2" class="muted">Loading capabilities…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card stack-md">
+        <div>
+          <h2>Technology Stack</h2>
+          <div class="pill-row">
+            <span class="tech-pill">Python 3.12</span>
+            <span class="tech-pill">FastAPI 0.115</span>
+            <span class="tech-pill">Pydantic v2</span>
+            <span class="tech-pill">PostgreSQL 16</span>
+            <span class="tech-pill">SQLAlchemy 2</span>
+            <span class="tech-pill">Alembic</span>
+            <span class="tech-pill">psycopg 3</span>
+            <span class="tech-pill">Docker</span>
+            <span class="tech-pill">boto3 (lazy)</span>
+            <span class="tech-pill">pytest (unit + PG 16.16)</span>
+            <span class="tech-pill">Vanilla ES Modules</span>
+          </div>
+        </div>
+        <div class="callout callout-warn">
+          <strong>Honest Deployment Scope:</strong> On this free-tier single-URL deployment, the web UI, isolated Demo Mode, authenticated <code>/api/v1/*</code> API, and PostgreSQL persistence are live. Background dispatcher/worker services are run via Docker Compose locally; AWS CloudWatch collectors default to <code>disabled</code>; no live LLM integration is claimed.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>SentinelOps 1.0 • MIT License • Derived from MIT-licensed Beacon baseline (see NOTICE)</span>
+      <span><a href="/dashboard">Dashboard</a> · <a href="/incidents">Incidents</a> · <a href="/ingest">Ingest</a> · <a href="/health/ready">Health</a></span>
+    </div>
+  </footer>
+  <script type="module" src="/static/landing.js"></script>
+</body>
+</html>

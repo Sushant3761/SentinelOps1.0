@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ingest Event — SentinelOps</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="mobile-bar">
+    <a class="brand" href="/">
+      <img class="brand-mark" src="/static/favicon.svg" alt="" width="24" height="24">
+      <span>SentinelOps</span>
+    </a>
+    <button id="mobile-menu-btn" class="btn btn-sm" type="button" aria-expanded="false" aria-controls="app-sidebar">Menu</button>
+  </div>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <aside id="app-sidebar" class="sidebar" aria-label="Workspace navigation">
+      <a class="brand" href="/">
+        <img class="brand-mark" src="/static/favicon.svg" alt="" width="28" height="28">
+        <span>SentinelOps</span>
+      </a>
+      <nav class="sidebar-nav nav" aria-label="Primary">
+        <div class="sidebar-section-label">Console</div>
+        <a href="/"><span class="nav-icon" aria-hidden="true">⌂</span><span>Overview</span></a>
+        <a href="/dashboard"><span class="nav-icon" aria-hidden="true">◫</span><span>Dashboard</span></a>
+        <a href="/incidents"><span class="nav-icon" aria-hidden="true">!</span><span>Incidents</span></a>
+        <a href="/ingest"><span class="nav-icon" aria-hidden="true">+</span><span>Ingest Event</span></a>
+        <div class="sidebar-section-label">System</div>
+        <a href="/health/ready"><span class="nav-icon" aria-hidden="true">●</span><span>Health Check</span></a>
+        <a href="/api/system/capabilities"><span class="nav-icon" aria-hidden="true">⚙</span><span>Capabilities JSON</span></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-mode-card">
+          <div id="sidebar-mode-pill" class="demo-pill">DEMO DATA</div>
+          <div id="sidebar-mode-desc" class="muted">Isolated in-memory sample data. No API key required.</div>
+        </div>
+        <button id="mode-toggle-btn" class="btn btn-sm" type="button">Operator Mode</button>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <div id="mode-banner" class="mode-banner" role="status" aria-live="polite">
+        <div class="container mode-banner-inner">
+          <div class="nav-right">
+            <span id="mode-badge" class="demo-pill">DEMO DATA</span>
+            <span id="mode-banner-text">Events submitted in Demo Mode stay in isolated ephemeral memory and never write to production PostgreSQL.</span>
+          </div>
+          <a href="/dashboard">Back to Dashboard</a>
+        </div>
+      </div>
+
+      <main id="main-content" class="app-content">
+        <div class="page-header">
+          <div>
+            <h1>Sample CloudWatch Event Ingestion</h1>
+            <p class="page-subtitle">Validate CloudWatch Alarm State Change payloads and test SHA-256 idempotency safely.</p>
+          </div>
+          <div class="nav-right">
+            <button id="preset-alarm" class="btn btn-sm" type="button">ALARM Preset</button>
+            <button id="preset-ok" class="btn btn-sm" type="button">OK Recovery Preset</button>
+            <button id="preset-dup" class="btn btn-sm" type="button">Duplicate Retry Demo</button>
+          </div>
+        </div>
+
+        <section class="workflow-strip" aria-label="Ingestion workflow">
+          <div class="workflow-step">
+            <div class="workflow-num">Step 1</div>
+            <div class="workflow-title">Validate &amp; Normalize</div>
+            <div class="workflow-desc">Real CloudWatch Pydantic contract &amp; bounds check.</div>
+          </div>
+          <div class="workflow-step">
+            <div class="workflow-num">Step 2</div>
+            <div class="workflow-title">SHA-256 Dedupe</div>
+            <div class="workflow-desc">Deterministic key over account, region, source, event ID.</div>
+          </div>
+          <div class="workflow-step">
+            <div class="workflow-num">Step 3</div>
+            <div class="workflow-title">Store Result</div>
+            <div class="workflow-desc">Ephemeral memory (Demo) or atomic PG TX (Operator).</div>
+          </div>
+          <div class="workflow-step">
+            <div class="workflow-num">Step 4</div>
+            <div class="workflow-title">Async Pipeline</div>
+            <div class="workflow-desc">Dispatcher &amp; workers run in local Docker Compose only.</div>
+          </div>
+        </section>
+
+        <div id="ingest-target" class="callout callout-ok" aria-live="polite"></div>
+
+        <section class="section card stack-md">
+          <label for="event-json" class="meta-label">CloudWatch Alarm EventBridge JSON Payload</label>
+          <textarea id="event-json" class="code-editor" spellcheck="false"></textarea>
+          <div class="nav-right">
+            <button id="submit-btn" class="btn btn-primary" type="button">Submit Event</button>
+            <span class="muted">Re-submit the same payload to observe <code>duplicate</code> idempotent handling. Invalid payloads return <code>HTTP 422</code>.</span>
+          </div>
+        </section>
+
+        <section class="section card stack-sm">
+          <h2>Response</h2>
+          <div id="ingest-result" class="stack-sm" aria-live="polite">
+            <p class="muted">Submit a payload above to inspect validation, deduplication key, and incident status.</p>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div class="container footer-inner">
+          <span>SentinelOps 1.0 • MIT License</span>
+          <span>Real CloudWatch normalization runs identically in Demo and Production modes.</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="operator-modal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="op-modal-title">
+      <h3 id="op-modal-title">Switch to Live Operator Mode</h3>
+      <p class="muted">Keys stay in memory only for this tab. Submitting in Operator Mode writes directly to PostgreSQL.</p>
+      <div class="field">
+        <label for="op-read-key">READ API Key</label>
+        <input id="op-read-key" type="password" autocomplete="off" placeholder="Optional">
+      </div>
+      <div class="field">
+        <label for="op-ingest-key">INGEST API Key</label>
+        <input id="op-ingest-key" type="password" autocomplete="off" placeholder="Optional">
+      </div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn btn-sm" type="button">Cancel</button>
+        <button id="modal-save" class="btn btn-primary btn-sm" type="button">Activate</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/ingest.js"></script>
+</body>
+</html>

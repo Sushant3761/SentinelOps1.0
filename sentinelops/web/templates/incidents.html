@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Incidents — SentinelOps</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="mobile-bar">
+    <a class="brand" href="/">
+      <img class="brand-mark" src="/static/favicon.svg" alt="" width="24" height="24">
+      <span>SentinelOps</span>
+    </a>
+    <button id="mobile-menu-btn" class="btn btn-sm" type="button" aria-expanded="false" aria-controls="app-sidebar">Menu</button>
+  </div>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <aside id="app-sidebar" class="sidebar" aria-label="Workspace navigation">
+      <a class="brand" href="/">
+        <img class="brand-mark" src="/static/favicon.svg" alt="" width="28" height="28">
+        <span>SentinelOps</span>
+      </a>
+      <nav class="sidebar-nav nav" aria-label="Primary">
+        <div class="sidebar-section-label">Console</div>
+        <a href="/"><span class="nav-icon" aria-hidden="true">⌂</span><span>Overview</span></a>
+        <a href="/dashboard"><span class="nav-icon" aria-hidden="true">◫</span><span>Dashboard</span></a>
+        <a href="/incidents"><span class="nav-icon" aria-hidden="true">!</span><span>Incidents</span></a>
+        <a href="/ingest"><span class="nav-icon" aria-hidden="true">+</span><span>Ingest Event</span></a>
+        <div class="sidebar-section-label">System</div>
+        <a href="/health/ready"><span class="nav-icon" aria-hidden="true">●</span><span>Health Check</span></a>
+        <a href="/api/system/capabilities"><span class="nav-icon" aria-hidden="true">⚙</span><span>Capabilities JSON</span></a>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-mode-card">
+          <div id="sidebar-mode-pill" class="demo-pill">DEMO DATA</div>
+          <div id="sidebar-mode-desc" class="muted">Isolated in-memory sample data. No API key required.</div>
+        </div>
+        <button id="mode-toggle-btn" class="btn btn-sm" type="button">Operator Mode</button>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <div id="mode-banner" class="mode-banner" role="status" aria-live="polite">
+        <div class="container mode-banner-inner">
+          <div class="nav-right">
+            <span id="mode-badge" class="demo-pill">DEMO DATA</span>
+            <span id="mode-banner-text">Exploring isolated, simulated CloudWatch records. Demo actions never modify production PostgreSQL.</span>
+          </div>
+          <a href="/ingest">Simulate Event →</a>
+        </div>
+      </div>
+
+      <main id="main-content" class="app-content">
+        <div class="page-header">
+          <div>
+            <h1>Incidents</h1>
+            <p class="page-subtitle">Search, filter, sort, and inspect normalized incidents and outbox processing status.</p>
+          </div>
+          <a class="btn btn-primary btn-sm" href="/ingest">+ Submit Event</a>
+        </div>
+
+        <div id="list-error" class="callout callout-crit" role="alert" aria-live="polite" hidden></div>
+
+        <section class="card">
+          <form id="filter-form" class="toolbar" aria-label="Filter incidents">
+            <input id="filter-q" class="grow" type="search" maxlength="128" aria-label="Search incidents" placeholder="Search alarm name, resource ARN, event ID, or region…">
+            <select id="filter-severity" aria-label="Filter by severity">
+              <option value="">All severities</option>
+              <option value="critical">critical</option>
+              <option value="high">high</option>
+              <option value="medium">medium</option>
+              <option value="low">low</option>
+              <option value="unknown">unknown</option>
+            </select>
+            <select id="filter-status" aria-label="Filter by status">
+              <option value="">All statuses</option>
+              <option value="received">received</option>
+              <option value="collecting_evidence">collecting_evidence</option>
+              <option value="evidence_ready">evidence_ready</option>
+              <option value="evidence_partial">evidence_partial</option>
+              <option value="evidence_failed">evidence_failed</option>
+              <option value="evidence_unsupported">evidence_unsupported</option>
+            </select>
+            <select id="sort-by" aria-label="Sort by">
+              <option value="opened_at">Sort: Opened</option>
+              <option value="updated_at">Sort: Updated</option>
+              <option value="severity">Sort: Severity</option>
+              <option value="status">Sort: Status</option>
+              <option value="alarm_name">Sort: Alarm Name</option>
+            </select>
+            <select id="sort-order" aria-label="Sort order">
+              <option value="desc">Desc</option>
+              <option value="asc">Asc</option>
+            </select>
+            <button id="search-btn" class="btn btn-primary btn-sm" type="submit">Apply</button>
+            <button id="clear-btn" class="btn btn-sm" type="button">Clear</button>
+          </form>
+
+          <p class="mobile-scroll-hint">Swipe table horizontally to see all columns →</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Alarm / Event ID</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Incident Status</th>
+                  <th scope="col">Event Status</th>
+                  <th scope="col">Outbox / Queue</th>
+                  <th scope="col">Region</th>
+                  <th scope="col">Opened (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="incidents-body">
+                <tr><td colspan="7" class="empty-state">Loading incidents…</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination">
+            <span id="page-info" aria-live="polite">—</span>
+            <div class="nav-right">
+              <button id="prev-btn" class="btn btn-sm" type="button" disabled>Previous</button>
+              <button id="next-btn" class="btn btn-sm" type="button" disabled>Next</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div class="container footer-inner">
+          <span>SentinelOps 1.0 • MIT License</span>
+          <span>Isolated Demo Mode never queries or writes production PostgreSQL.</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="operator-modal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="op-modal-title">
+      <h3 id="op-modal-title">Switch to Live Operator Mode</h3>
+      <p class="muted">Keys are held strictly in JavaScript memory for this tab only—never saved to <code>localStorage</code>, <code>sessionStorage</code>, cookies, or URLs.</p>
+      <div class="field">
+        <label for="op-read-key">READ API Key</label>
+        <input id="op-read-key" type="password" autocomplete="off" placeholder="Optional">
+      </div>
+      <div class="field">
+        <label for="op-ingest-key">INGEST API Key</label>
+        <input id="op-ingest-key" type="password" autocomplete="off" placeholder="Optional">
+      </div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn btn-sm" type="button">Cancel</button>
+        <button id="modal-save" class="btn btn-primary btn-sm" type="button">Activate</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/incidents.js"></script>
+</body>
+</html>
