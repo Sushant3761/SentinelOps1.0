@@ -676,6 +676,35 @@ def test_postgres_phase_ab_sorting_aggregates_processing_and_demo_isolation(monk
         assert detail["processing"]["investigation_status"] == "completed"
         assert detail["processing"]["has_investigation_report"] is True
 
+        # Verify P2 query counts against real PostgreSQL rows (excluding any pool_pre_ping SELECT 1).
+        from sqlalchemy import event
+
+        executed_sql: list[str] = []
+
+        def _capture(_conn, _cursor, statement, _params, _ctx, _executemany):
+            if statement.strip().upper() != "SELECT 1":
+                executed_sql.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _capture)
+        try:
+            for path, expected_count in (
+                (f"/api/v1/incidents/{id_crit}/evidence", 2),
+                (f"/api/v1/incidents/{id_crit}/investigations", 2),
+                (f"/api/v1/incidents/{id_crit}/investigation", 4),
+            ):
+                executed_sql.clear()
+                sub_resp = client.get(path, headers=read_headers)
+                assert sub_resp.status_code == 200, path
+                assert len(executed_sql) == expected_count, (path, executed_sql)
+                assert all("evidence_collection_runs" not in q for q in executed_sql), (path, executed_sql)
+
+                executed_sql.clear()
+                r404 = client.get(path.replace(id_crit, str(uuid4())), headers=read_headers)
+                assert r404.status_code == 404, path
+                assert len(executed_sql) == 1, (path, executed_sql)
+        finally:
+            event.remove(engine, "before_cursor_execute", _capture)
+
         summary = client.get("/api/v1/dashboard/summary", headers=read_headers).json()
         assert summary["total_incidents"] == 3
         assert summary["by_status"] == {"evidence_ready": 3}
@@ -711,3 +740,106 @@ def test_postgres_phase_ab_sorting_aggregates_processing_and_demo_isolation(monk
     finally:
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+def test_incident_subresource_endpoints_skip_latest_run_lookup():
+    inc_id = uuid4()
+    run_id = uuid4()
+    report_id = uuid4()
+    now = datetime.now(timezone.utc)
+    inv_run = SimpleNamespace(
+        id=run_id,
+        incident_id=inc_id,
+        evidence_run_id=None,
+        idempotency_key="p2-test-key",
+        evidence_completeness="complete",
+        status="completed",
+        provider_id="fake",
+        model_id="fake-deterministic-v1",
+        prompt_version="1",
+        schema_version="1",
+        attempts=1,
+        validation_attempts=1,
+        prompt_bytes=10,
+        response_bytes=10,
+        latency_ms=5,
+        error_code=None,
+        error_summary=None,
+        started_at=now,
+        completed_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    inv_report = SimpleNamespace(
+        id=report_id,
+        run_id=run_id,
+        incident_id=inc_id,
+        summary="summary",
+        overall_confidence="high",
+        report_json={},
+        report_hash="h" * 64,
+        cited_evidence_ids=[],
+        grounding_status="verified",
+        schema_version="1",
+        created_at=now,
+    )
+
+    class _CountingSession:
+        def __init__(self, *, exists: bool) -> None:
+            self.exists = exists
+            self.sqls: list[str] = []
+
+        def get(self, model, _pk):
+            self.sqls.append(f"GET {model.__tablename__}")
+            return None
+
+        def scalar(self, stmt):
+            sql = _compile_pg(stmt)
+            self.sqls.append(sql)
+            if "SELECT incidents.id" in sql:
+                return inc_id if self.exists else None
+            if "FROM investigation_runs" in sql:
+                return inv_run
+            if "FROM investigation_reports" in sql:
+                return inv_report
+            return None
+
+        def scalars(self, stmt):
+            self.sqls.append(_compile_pg(stmt))
+            return SimpleNamespace(all=lambda: [])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    headers = {"X-API-Key": READ_KEY}
+    settings = _prod_settings()
+    expectations = [
+        (f"/api/v1/incidents/{inc_id}/evidence", 2),
+        (f"/api/v1/incidents/{inc_id}/investigations", 2),
+        (f"/api/v1/incidents/{inc_id}/investigation", 4),
+    ]
+    for path, expected_queries in expectations:
+        session = _CountingSession(exists=True)
+        client = TestClient(create_app(lambda s=session: s, security_settings=settings))
+        resp = client.get(path, headers=headers)
+        assert resp.status_code == 200, path
+        assert len(session.sqls) == expected_queries, (path, session.sqls)
+        assert "SELECT incidents.id" in session.sqls[0]
+        assert all("evidence_collection_runs" not in q for q in session.sqls), (path, session.sqls)
+
+        missing = _CountingSession(exists=False)
+        client_404 = TestClient(create_app(lambda s=missing: s, security_settings=settings))
+        r404 = client_404.get(path, headers=headers)
+        assert r404.status_code == 404, path
+        assert len(missing.sqls) == 1, (path, missing.sqls)
+        assert "SELECT incidents.id" in missing.sqls[0]
+
+        # Auth still enforced before any DB lookup.
+        unauth_session = _CountingSession(exists=True)
+        client_unauth = TestClient(create_app(lambda s=unauth_session: s, security_settings=settings))
+        r401 = client_unauth.get(path)
+        assert r401.status_code == 401, path
+        assert unauth_session.sqls == []

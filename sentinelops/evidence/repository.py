@@ -253,6 +253,13 @@ class EvidenceRepository:
             )
         )
 
+    def incident_exists(self, session: Session, incident_id: UUID) -> bool:
+        """Check incident existence via a single PK lookup without loading the full row or runs."""
+        return (
+            session.scalar(select(Incident.id).where(Incident.id == incident_id).limit(1))
+            is not None
+        )
+
     def get_incident(self, session: Session, incident_id: UUID) -> tuple[Incident | None, EvidenceCollectionRun | None]:
         incident = session.get(Incident, incident_id)
         if incident is None:
