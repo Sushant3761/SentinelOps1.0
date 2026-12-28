@@ -5,7 +5,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, literal_column, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -154,6 +154,7 @@ class IncidentRepository:
         query: str | None = None,
         sort_by: str = "opened_at",
         sort_order: str = "desc",
+        include_total: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
         """List incidents with validated filtering, sorting, LIKE-escaped search, and pagination."""
         if sort_by not in ALLOWED_INCIDENT_SORT_BY:
@@ -184,10 +185,12 @@ class IncidentRepository:
                 )
             )
 
-        count_stmt = select(func.count(Incident.id))
-        if filters:
-            count_stmt = count_stmt.where(*filters)
-        total = int(session.scalar(count_stmt) or 0)
+        total = 0
+        if include_total:
+            count_stmt = select(func.count(Incident.id))
+            if filters:
+                count_stmt = count_stmt.where(*filters)
+            total = int(session.scalar(count_stmt) or 0)
 
         order_col = _INCIDENT_SORT_COLUMNS[sort_by]
         primary_order = order_col.asc() if sort_order == "asc" else order_col.desc()
@@ -239,67 +242,93 @@ class IncidentRepository:
     def get_dashboard_summary(
         self, session: Session, *, recent_limit: int = 5
     ) -> dict[str, Any]:
-        """Return real aggregate incident, pipeline, evidence, and investigation counts."""
-        total_incidents = int(session.scalar(select(func.count(Incident.id))) or 0)
-        by_status = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(Incident.status, func.count(Incident.id)).group_by(Incident.status)
-            ).all()
+        """Return real aggregate incident, pipeline, evidence, and investigation counts in 2 queries."""
+        agg_stmt = union_all(
+            select(
+                literal_column("'status'").label("metric"),
+                Incident.status.label("key"),
+                func.count(Incident.id).label("cnt"),
+            ).group_by(Incident.status),
+            select(
+                literal_column("'severity'").label("metric"),
+                Incident.severity.label("key"),
+                func.count(Incident.id).label("cnt"),
+            ).group_by(Incident.severity),
+            select(
+                literal_column("'outbox'").label("metric"),
+                OutboxMessage.status.label("key"),
+                func.count(OutboxMessage.id).label("cnt"),
+            ).group_by(OutboxMessage.status),
+            select(
+                literal_column("'queue'").label("metric"),
+                LocalQueueMessage.state.label("key"),
+                func.count(LocalQueueMessage.id).label("cnt"),
+            ).group_by(LocalQueueMessage.state),
+            select(
+                literal_column("'event'").label("metric"),
+                EventRecord.processing_status.label("key"),
+                func.count(EventRecord.id).label("cnt"),
+            ).group_by(EventRecord.processing_status),
+            select(
+                literal_column("'evidence_run'").label("metric"),
+                EvidenceCollectionRun.status.label("key"),
+                func.count(EvidenceCollectionRun.id).label("cnt"),
+            ).group_by(EvidenceCollectionRun.status),
+            select(
+                literal_column("'evidence_item'").label("metric"),
+                literal_column("NULL::varchar").label("key"),
+                func.count(EvidenceItem.id).label("cnt"),
+            ),
+            select(
+                literal_column("'investigation_run'").label("metric"),
+                InvestigationRun.status.label("key"),
+                func.count(InvestigationRun.id).label("cnt"),
+            ).group_by(InvestigationRun.status),
+            select(
+                literal_column("'investigation_report'").label("metric"),
+                literal_column("NULL::varchar").label("key"),
+                func.count(InvestigationReportRecord.id).label("cnt"),
+            ),
+        )
+
+        by_status: dict[str, int] = {}
+        by_severity: dict[str, int] = {}
+        outbox_by_status: dict[str, int] = {}
+        queue_by_state: dict[str, int] = {}
+        events_by_processing: dict[str, int] = {}
+        evidence_runs_by_status: dict[str, int] = {}
+        evidence_items_total = 0
+        investigation_runs_by_status: dict[str, int] = {}
+        investigation_reports_total = 0
+
+        grouped_buckets = {
+            "status": by_status,
+            "severity": by_severity,
+            "outbox": outbox_by_status,
+            "queue": queue_by_state,
+            "event": events_by_processing,
+            "evidence_run": evidence_runs_by_status,
+            "investigation_run": investigation_runs_by_status,
         }
-        by_severity = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(Incident.severity, func.count(Incident.id)).group_by(Incident.severity)
-            ).all()
-        }
-        outbox_by_status = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(OutboxMessage.status, func.count(OutboxMessage.id)).group_by(OutboxMessage.status)
-            ).all()
-        }
-        queue_by_state = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(LocalQueueMessage.state, func.count(LocalQueueMessage.id)).group_by(
-                    LocalQueueMessage.state
-                )
-            ).all()
-        }
-        events_by_processing = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(EventRecord.processing_status, func.count(EventRecord.id)).group_by(
-                    EventRecord.processing_status
-                )
-            ).all()
-        }
-        evidence_runs_by_status = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(EvidenceCollectionRun.status, func.count(EvidenceCollectionRun.id)).group_by(
-                    EvidenceCollectionRun.status
-                )
-            ).all()
-        }
+        for metric, key, count in session.execute(agg_stmt).all():
+            int_count = int(count)
+            bucket = grouped_buckets.get(metric)
+            if bucket is not None:
+                bucket[key] = int_count
+            elif metric == "evidence_item":
+                evidence_items_total = int_count
+            elif metric == "investigation_report":
+                investigation_reports_total = int_count
+
+        total_incidents = sum(by_status.values())
         evidence_runs_total = sum(evidence_runs_by_status.values())
-        evidence_items_total = int(
-            session.scalar(select(func.count(EvidenceItem.id))) or 0
-        )
-        investigation_runs_by_status = {
-            row[0]: int(row[1])
-            for row in session.execute(
-                select(InvestigationRun.status, func.count(InvestigationRun.id)).group_by(
-                    InvestigationRun.status
-                )
-            ).all()
-        }
         investigation_runs_total = sum(investigation_runs_by_status.values())
-        investigation_reports_total = int(
-            session.scalar(select(func.count(InvestigationReportRecord.id))) or 0
+        recent, _ = self.list_incidents(
+            session,
+            limit=max(1, min(recent_limit, 20)),
+            offset=0,
+            include_total=False,
         )
-        recent, _ = self.list_incidents(session, limit=max(1, min(recent_limit, 20)), offset=0)
         return {
             "total_incidents": total_incidents,
             "by_status": by_status,

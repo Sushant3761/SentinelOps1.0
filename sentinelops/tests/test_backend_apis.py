@@ -260,21 +260,23 @@ def test_dashboard_summary_aggregates_real_counts_and_is_bounded():
     repo = IncidentRepository()
     recent_row = (_make_incident_obj(), "processed", "published", "published")
     session = _RecordingSession(
-        scalar_values=[
-            3,  # total_incidents
-            5,  # evidence_items_total
-            2,  # investigation_reports_total
-            3,  # list_incidents count
-        ],
         execute_rows=[
-            [("received", 1), ("evidence_ready", 2)],  # by_status
-            [("critical", 2), ("low", 1)],  # by_severity
-            [("pending", 1), ("published", 2)],  # outbox_by_status
-            [("published", 2)],  # queue_by_state
-            [("accepted", 1), ("processed", 2)],  # events_by_processing_status
-            [("complete", 2)],  # evidence_runs_by_status
-            [("completed", 2)],  # investigation_runs_by_status
-            [recent_row],  # recent_incidents page
+            [
+                ("status", "received", 1),
+                ("status", "evidence_ready", 2),
+                ("severity", "critical", 2),
+                ("severity", "low", 1),
+                ("outbox", "pending", 1),
+                ("outbox", "published", 2),
+                ("queue", "published", 2),
+                ("event", "accepted", 1),
+                ("event", "processed", 2),
+                ("evidence_run", "complete", 2),
+                ("evidence_item", None, 5),
+                ("investigation_run", "completed", 2),
+                ("investigation_report", None, 2),
+            ],
+            [recent_row],  # recent_incidents page (no duplicate COUNT(*))
         ],
     )
     summary = repo.get_dashboard_summary(session, recent_limit=5)
@@ -291,8 +293,99 @@ def test_dashboard_summary_aggregates_real_counts_and_is_bounded():
     assert summary["investigation_runs_by_status"] == {"completed": 2}
     assert summary["investigation_reports_total"] == 2
     assert len(summary["recent_incidents"]) == 1
-    # Fixed constant number of aggregate queries (no N+1 regardless of table size).
-    assert len(session.statements) == 12
+    # Consolidated to exactly 2 SQL round trips (1 UNION ALL aggregate + 1 recent page).
+    assert len(session.statements) == 2
+    agg_sql = _compile_pg(session.statements[0])
+    assert "UNION ALL" in agg_sql
+    assert "GROUP BY incidents.status" in agg_sql
+    assert "GROUP BY incidents.severity" in agg_sql
+    assert "NULL::varchar" in agg_sql
+    recent_sql = _compile_pg(session.statements[1])
+    assert "LEFT OUTER JOIN event_records" in recent_sql
+    assert "ORDER BY incidents.opened_at DESC" in recent_sql
+
+
+def test_dashboard_summary_empty_database():
+    repo = IncidentRepository()
+    session = _RecordingSession(
+        execute_rows=[
+            [("evidence_item", None, 0), ("investigation_report", None, 0)],
+            [],
+        ],
+    )
+    summary = repo.get_dashboard_summary(session, recent_limit=5)
+    assert summary == {
+        "total_incidents": 0,
+        "by_status": {},
+        "by_severity": {},
+        "outbox_by_status": {},
+        "queue_by_state": {},
+        "events_by_processing_status": {},
+        "evidence_runs_total": 0,
+        "evidence_runs_by_status": {},
+        "evidence_items_total": 0,
+        "investigation_runs_total": 0,
+        "investigation_runs_by_status": {},
+        "investigation_reports_total": 0,
+        "recent_incidents": [],
+    }
+    assert len(session.statements) == 2
+
+
+def test_dashboard_summary_multiple_groups_and_optional_null_relations():
+    repo = IncidentRepository()
+    inc_no_relations = _make_incident_obj(status="received", severity="unknown")
+    session = _RecordingSession(
+        execute_rows=[
+            [
+                ("status", "received", 2),
+                ("status", "evidence_partial", 1),
+                ("status", "evidence_ready", 3),
+                ("status", "evidence_unsupported", 1),
+                ("severity", "critical", 3),
+                ("severity", "high", 1),
+                ("severity", "medium", 1),
+                ("severity", "low", 1),
+                ("severity", "unknown", 1),
+                ("outbox", "pending", 2),
+                ("outbox", "published", 5),
+                ("event", "accepted", 2),
+                ("event", "processed", 5),
+                ("evidence_run", "complete", 3),
+                ("evidence_run", "partial", 1),
+                ("evidence_run", "unsupported", 1),
+                ("evidence_item", None, 9),
+                ("investigation_run", "completed", 2),
+                ("investigation_run", "completed_limited", 1),
+                ("investigation_report", None, 3),
+            ],
+            [(inc_no_relations, None, None, None)],
+        ],
+    )
+    summary = repo.get_dashboard_summary(session, recent_limit=50)
+    assert summary["total_incidents"] == 7
+    assert summary["by_status"]["evidence_partial"] == 1
+    assert summary["by_severity"]["critical"] == 3
+    assert summary["queue_by_state"] == {}
+    assert summary["evidence_runs_total"] == 5
+    assert summary["evidence_items_total"] == 9
+    assert summary["investigation_runs_total"] == 3
+    assert summary["investigation_reports_total"] == 3
+    assert summary["recent_incidents"][0]["processing_status"] is None
+    assert summary["recent_incidents"][0]["outbox_status"] is None
+    assert summary["recent_incidents"][0]["queue_status"] is None
+    assert len(session.statements) == 2
+    assert session.statements[1].compile().params["param_1"] == 20  # clamped to <= 20
+
+
+def test_list_incidents_include_total_false_skips_count_query():
+    repo = IncidentRepository()
+    session = _RecordingSession(execute_rows=[[(_make_incident_obj(), "accepted", "pending", None)]])
+    items, total = repo.list_incidents(session, limit=5, offset=0, include_total=False)
+    assert len(items) == 1
+    assert total == 0
+    assert len(session.statements) == 1
+    assert "count(" not in _compile_pg(session.statements[0]).lower()
 
 
 def test_dashboard_summary_auth_and_validation():
@@ -702,10 +795,15 @@ def test_postgres_phase_ab_sorting_aggregates_processing_and_demo_isolation(monk
                 r404 = client.get(path.replace(id_crit, str(uuid4())), headers=read_headers)
                 assert r404.status_code == 404, path
                 assert len(executed_sql) == 1, (path, executed_sql)
+
+            # Verify P3 dashboard summary executes exactly 2 SQL round trips on PostgreSQL.
+            executed_sql.clear()
+            summary = client.get("/api/v1/dashboard/summary", headers=read_headers).json()
+            assert len(executed_sql) == 2, executed_sql
+            assert "UNION ALL" in executed_sql[0]
         finally:
             event.remove(engine, "before_cursor_execute", _capture)
 
-        summary = client.get("/api/v1/dashboard/summary", headers=read_headers).json()
         assert summary["total_incidents"] == 3
         assert summary["by_status"] == {"evidence_ready": 3}
         assert summary["by_severity"] == {"critical": 1, "low": 1, "unknown": 1}
