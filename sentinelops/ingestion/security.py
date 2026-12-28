@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import posixpath
 import threading
 import time
 from collections import OrderedDict, deque
@@ -18,6 +19,9 @@ AuthScope = Literal["ingest", "read"]
 
 _HEALTH_PATHS = frozenset({"/health", "/health/live", "/health/ready"})
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+_SAFE_CACHE_METHODS = frozenset({"GET", "HEAD"})
+_CACHEABLE_STATIC_EXTENSIONS = frozenset({".css", ".js", ".svg"})
+_STATIC_CACHE_CONTROL = b"public, max-age=300, stale-while-revalidate=3600"
 
 
 class AuthHeaderError(ValueError):
@@ -369,6 +373,7 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
+        method = scope.get("method", "").upper()
         is_api = (
             path.startswith("/api/v1/")
             or path.startswith("/api/demo/")
@@ -379,10 +384,16 @@ class SecurityHeadersMiddleware:
             or path.startswith("/incidents/")
             or path.startswith("/static/")
         )
+        is_cacheable_static = (
+            method in _SAFE_CACHE_METHODS
+            and path.startswith("/static/")
+            and posixpath.splitext(path)[1].lower() in _CACHEABLE_STATIC_EXTENSIONS
+        )
 
         async def _send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
+                status_code = message.get("status", 0)
                 headers.append((b"x-content-type-options", b"nosniff"))
                 headers.append((b"x-frame-options", b"DENY"))
                 headers.append((b"referrer-policy", b"no-referrer"))
@@ -399,6 +410,12 @@ class SecurityHeadersMiddleware:
                             b"object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
                         )
                     )
+                    if (
+                        is_cacheable_static
+                        and status_code in {200, 304}
+                        and not any(k.lower() == b"cache-control" for k, _ in headers)
+                    ):
+                        headers.append((b"cache-control", _STATIC_CACHE_CONTROL))
                 if self.production:
                     headers.append(
                         (b"strict-transport-security", b"max-age=31536000; includeSubDomains")

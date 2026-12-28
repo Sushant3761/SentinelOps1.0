@@ -308,6 +308,74 @@ def test_frontend_js_modules_are_safe_storage_free_and_strict_about_modes():
     assert "data_label" in ingest_js
 
 
+def test_static_asset_caching_headers_and_isolation():
+    expected_cc = "public, max-age=300, stale-while-revalidate=3600"
+    client = TestClient(create_app(_fail_session_factory, security_settings=_prod_settings()))
+
+    # 1-3, 6-8: Eligible static CSS, JS, and SVG assets get safe caching, CSP, security headers, and MIME types.
+    static_expectations = [
+        ("/static/styles.css", "text/css"),
+        ("/static/common.js", "javascript"),
+        ("/static/landing.js", "javascript"),
+        ("/static/dashboard.js", "javascript"),
+        ("/static/incidents.js", "javascript"),
+        ("/static/incident_detail.js", "javascript"),
+        ("/static/ingest.js", "javascript"),
+        ("/static/architecture.svg", "image/svg+xml"),
+        ("/static/favicon.svg", "image/svg+xml"),
+    ]
+    for path, expected_ct in static_expectations:
+        resp = client.get(path)
+        assert resp.status_code == 200, path
+        assert expected_ct in resp.headers["content-type"], (path, resp.headers["content-type"])
+        assert resp.headers.get("cache-control") == expected_cc, path
+        assert "immutable" not in resp.headers.get("cache-control", "")
+        assert "etag" in resp.headers, path
+        csp = resp.headers["content-security-policy"]
+        assert "default-src 'self'" in csp
+        assert "script-src 'self'" in csp
+        assert "unsafe-inline" not in csp
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["x-frame-options"] == "DENY"
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        assert resp.headers["permissions-policy"] == "geolocation=(), microphone=(), camera=()"
+        assert "max-age=31536000" in resp.headers["strict-transport-security"]
+
+        # HEAD and conditional 304 responses preserve the caching policy.
+        head_resp = client.head(path)
+        assert head_resp.status_code == 200, path
+        assert head_resp.headers.get("cache-control") == expected_cc, path
+
+        not_modified = client.get(path, headers={"If-None-Match": resp.headers["etag"]})
+        assert not_modified.status_code == 304, path
+        assert not_modified.headers.get("cache-control") == expected_cc, path
+
+    # 9: Missing static assets return 404 and are NOT publicly cached.
+    for missing in ("/static/does-not-exist.js", "/static/missing.css", "/static/missing.svg"):
+        resp = client.get(missing)
+        assert resp.status_code == 404, missing
+        assert "cache-control" not in resp.headers, missing
+
+    # HTML pages must NOT inherit the static asset Cache-Control header.
+    for page in ("/", "/dashboard", "/incidents", "/incidents/11111111-demo-4000-8000-000000000001", "/ingest"):
+        resp = client.get(page)
+        assert resp.status_code == 200, page
+        assert "cache-control" not in resp.headers, page
+
+    # 4-5: API endpoints strictly preserve no-store and default-src 'none'.
+    for api_path in ("/api/system/capabilities", "/api/demo/summary", "/api/demo/incidents"):
+        resp = client.get(api_path)
+        assert resp.status_code == 200, api_path
+        assert resp.headers["cache-control"] == "no-store", api_path
+        assert "default-src 'none'" in resp.headers["content-security-policy"], api_path
+
+    # Unauthenticated protected API retains no-store and 401.
+    unauth = client.get("/api/v1/incidents")
+    assert unauth.status_code == 401
+    assert unauth.headers["cache-control"] == "no-store"
+    assert "default-src 'none'" in unauth.headers["content-security-policy"]
+
+
 @pytest.mark.skipif(
     not TEST_URL.startswith("postgresql+psycopg://"),
     reason="dedicated PostgreSQL test database not configured",
