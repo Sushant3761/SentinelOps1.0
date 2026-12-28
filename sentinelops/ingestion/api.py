@@ -442,8 +442,7 @@ def create_app(
         session: Session = Depends(session_dependency),
     ) -> dict[str, Any]:
         try:
-            incident, _ = evidence_repo.get_incident(session, incident_id)
-            if incident is None:
+            if not evidence_repo.incident_exists(session, incident_id):
                 raise HTTPException(status_code=404, detail={"message": "Incident not found"})
             items = evidence_repo.list_evidence(session, incident_id, limit=limit, offset=offset)
         except HTTPException:
@@ -488,8 +487,7 @@ def create_app(
         session: Session = Depends(session_dependency),
     ) -> dict[str, Any]:
         try:
-            incident, _ = evidence_repo.get_incident(session, incident_id)
-            if incident is None:
+            if not evidence_repo.incident_exists(session, incident_id):
                 raise HTTPException(status_code=404, detail={"message": "Incident not found"})
             runs = investigation_repo.list_runs_for_incident(
                 session, incident_id, limit=limit, offset=offset
@@ -513,8 +511,7 @@ def create_app(
         session: Session = Depends(session_dependency),
     ) -> dict[str, Any]:
         try:
-            incident, _ = evidence_repo.get_incident(session, incident_id)
-            if incident is None:
+            if not evidence_repo.incident_exists(session, incident_id):
                 raise HTTPException(status_code=404, detail={"message": "Incident not found"})
             run, report, findings = investigation_repo.get_latest_run_with_report(session, incident_id)
         except HTTPException:
