@@ -63,11 +63,37 @@ flowchart LR
 | Authenticated REST API — core baseline (`/api/v1/*`) | **Implemented & live-verified on Render** | `POST /events/cloudwatch`, `GET /incidents/{id}`, `.../evidence`, `.../investigations`, `.../investigation`, `GET /investigations/{run_id}` |
 | Authenticated REST API — Phase A/B additions (`/api/v1/*`) | **Deployed (auth-checked live; PG-tested in CI)** | `GET /incidents` (search/filter/sort/paginate), `GET /dashboard/summary`, and enriched `processing` visibility on `GET /incidents/{id}` (unauthenticated requests verified `401` live; positive queries verified in CI PostgreSQL suite) |
 | API security hardening | **Deployed & live-verified on Render** | Fail-closed prod config, scoped constant-time UTF-8 `hmac.compare_digest`, duplicate/non-ASCII header `401`, strict ASCII `Content-Length`, body limits, per-process rate limiter, HSTS, route-aware UI/API CSP |
-| PostgreSQL persistence & Alembic migrations | **Implemented & live-verified** | Head: `0005_investigation`; backup & isolated restore verified |
+| PostgreSQL persistence & Alembic migrations | **Implemented & live-verified** | Head: `0005_investigation`; isolated PG `16.16` backup & restore verified (`11/11` tables; live source-to-restore row-count equality not yet snapshotted) |
+| Performance engineering (P1–P3) | **Merged (`PR #5`, `#6`, `#8`)** | P1 static asset caching live-verified (`9/9`); P2 subresource query reduction & P3 dashboard `UNION ALL` consolidation verified by instrumentation & CI PG tests |
 | Transactional outbox, `OutboxDispatcher`, `PostgresQueue`, `EventWorker` | **Implemented & tested** | Active in local Docker Compose; **not deployed as separate workers on Render free tier** |
 | AWS SQS & CloudWatch evidence collectors (`boto3`) | **Implemented — mocked tests only** | Default `disabled`; no live AWS verification claimed |
 | Grounded investigation engine (`DeterministicFakeGateway`) | **Implemented — mocked tests only** | Default `disabled`; only `disabled` and `fake` backends exist (**no live LLM integration**) |
 | Human approval & automated remediation | **Planned (not implemented)** | Design documented in `docs/PROPOSED_ARCHITECTURE.md` |
+
+---
+
+## Key Backend Engineering Features
+
+- **Atomic transactional outbox:** Single PostgreSQL transaction writes `incidents`, `event_records`, and `outbox_messages` together, eliminating dual-write races.
+- **Idempotency & race arbitration:** Deterministic SHA-256 deduplication keys and unique constraints across incidents, events, outbox rows, evidence runs/items, and investigation runs.
+- **Clock-skew-safe leases:** `OutboxDispatcher`, `PostgresQueue`, `EvidenceRepository`, and `InvestigationRepository` use PostgreSQL `func.now()` and `FOR UPDATE SKIP LOCKED` fencing.
+- **Bounded, lock-free external I/O:** Evidence collection and investigation run in two short DB transactions so locks are never held across external calls.
+- **Fail-closed security posture:** Distinct `>= 32`-character `INGEST`/`READ` API keys required in production, constant-time UTF-8 `hmac.compare_digest`, strict header/body validation, bounded per-process sliding-window rate limiting, route-aware CSP, and HSTS.
+- **Isolated Demo Mode:** Public `/api/demo/*` routes reuse the real `normalize_cloudwatch_event()` validator and SHA-256 deduplication key against a bounded in-memory store (5 seeded records + up to 50 submitted events) with **zero PostgreSQL access and zero secrets exposed**.
+
+---
+
+## Performance Engineering Results (P1–P3)
+
+All optimizations are merged into `main` with zero added infrastructure, zero new dependencies, and zero schema migrations.
+
+| Optimization | PR | Measured Result | Verification Scope |
+|---|---|---|---|
+| **P1: Static asset caching** (`Cache-Control: public, max-age=300, stale-while-revalidate=3600` on `.css`/`.js`/`.svg`) | #5 | **`9/9` (`100%`)** static assets return cache headers on `GET`/`HEAD`/`304`; repeat browser navigation reuses cached assets (`0` fresh fetches within TTL); APIs retain `no-store` | Live-verified in production browser; Render/Cloudflare edge stayed `DYNAMIC` (no causal `httpx` P50/P95 speedup claimed) |
+| **P2: Subresource query reduction** (`incident_exists()` replacing unused `latest_run` lookup) | #6 | **Combined `11 → 8` SQL queries (`27.27%` reduction)**; `3 → 2` (`33.33%`) on `/evidence` and `/investigations`, `5 → 4` (`20.00%`) on `/investigation` | SQLAlchemy `postgresql.dialect()` instrumentation + CI PostgreSQL `before_cursor_execute` assertion |
+| **P3: Dashboard query consolidation** (9-branch `UNION ALL` + `include_total=False`) | #8 | **`12 → 2` SQL queries (`83.33%` reduction)**; `incidents` scans `4 → 3`; duplicate `COUNT(incidents.id)` queries `2 → 0` | SQLAlchemy `postgresql.dialect()` instrumentation + CI PostgreSQL `before_cursor_execute` assertion *(production ms latency not claimed)* |
+
+See `reports/performance/` for baselines, raw datasets, and verification notes (`P1_STATIC_ASSET_CACHING_RESULTS.md`, `P2_QUERY_REDUCTION.md`, `P3_DASHBOARD_BASELINE.md`, `P3_DASHBOARD_QUERY_OPTIMIZATION.md`).
 
 ---
 
@@ -109,6 +135,14 @@ Pass keys via `X-API-Key: <key>` or `Authorization: Bearer <key>` (query paramet
 | `GET /api/v1/incidents/{incident_id}/investigations` | `read` | Paginated investigation runs (`limit` 1–100, `offset` ≥ 0) |
 | `GET /api/v1/incidents/{incident_id}/investigation` | `read` | Latest investigation run, report, and normalized findings |
 | `GET /api/v1/investigations/{run_id}` | `read` | Investigation run, report, and findings by run UUID |
+
+---
+
+## Deployment & Database Continuity
+
+- **Live deployment:** `https://sentinelops1-api.onrender.com` (Render Free Docker Web Service, `python:3.12-slim`, Uvicorn non-root PID 1).
+- **Database continuity warning:** The current **Render PostgreSQL Free (`16.16`) database is expected to expire on 26 January 2027** (followed by a 14-day grace period before permanent deletion). A local custom-format `pg_dump` archive (`37,107` bytes, SHA-256 verified) has been restored cleanly in isolation (`11/11` tables, Alembic `0005_investigation`), with live source-to-restore row-count equality and non-empty-data recovery still to be verified during migration cutover.
+- **Target migration plan:** Migrate to a persistent free-tier PostgreSQL `16` provider (recommended: Neon Free, evaluated in `reports/reliability/DATABASE_CONTINUITY_ASSESSMENT.md`) before expiry — keeping the existing Render database intact as rollback until post-cutover checks pass.
 
 ---
 
@@ -172,6 +206,10 @@ docker compose -p sentinelops1 -f sentinelops\docker-compose.yml up -d
 ---
 
 ## Testing
+
+**Latest verified test suite (`159` collected tests):**
+- **Local (without PostgreSQL):** **`117 passed, 0 failed, 42 skipped`** (`pytest sentinelops/tests`, `compileall -q sentinelops` pass, single Alembic head `0005_investigation`).
+- **GitHub Actions CI (PostgreSQL `16.9`):** Runs byte-compilation, single-head Alembic check, full `upgrade head` → `downgrade base` → `upgrade head` cycle, and all **`159` tests** including the **`42` PostgreSQL integration tests** against `postgres:16.9-alpine` (`.github/workflows/ci.yml`).
 
 ```powershell
 # Unit + UI + Demo isolation tests (no PostgreSQL required)
