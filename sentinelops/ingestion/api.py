@@ -2,12 +2,15 @@
 
 import hashlib
 import logging
+import os
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import DataError
@@ -17,7 +20,14 @@ from sentinelops.config.settings import ApiSecuritySettings, SecurityConfigurati
 from sentinelops.database.repository import IncidentRepository
 from sentinelops.database.session import get_session
 from sentinelops.evidence.repository import EvidenceRepository
-from sentinelops.incidents.schemas import IncidentCreateRequest, IngestionResponse
+from sentinelops.incidents.schemas import (
+    IncidentCreateRequest,
+    IncidentSeverityFilter,
+    IncidentSortBy,
+    IncidentStatusFilter,
+    IngestionResponse,
+    SortOrder,
+)
 from sentinelops.incidents.service import PersistentIncidentService
 from sentinelops.ingestion.normalizer import normalize_cloudwatch_event
 from sentinelops.ingestion.security import (
@@ -28,14 +38,49 @@ from sentinelops.ingestion.security import (
     make_auth_dependency,
 )
 from sentinelops.investigation.repository import InvestigationRepository
+from sentinelops.web.demo import create_demo_router
 
 logger = logging.getLogger("sentinelops.ingestion")
+_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+_TEMPLATES_DIR = _WEB_DIR / "templates"
+_STATIC_DIR = _WEB_DIR / "static"
 
 
 def deduplication_key(event: Any) -> str:
     """Stable identity for a provider event, independent of JSON key ordering."""
     identity = f"{event.account_id}:{event.region}:{event.source}:{event.event_id}"
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _read_runtime_capabilities(security_settings: ApiSecuritySettings, version: str) -> dict[str, Any]:
+    """Return non-secret, allowlisted runtime capability flags (never leaks env vars or keys)."""
+    raw_evidence = (os.getenv("SENTINELOPS_EVIDENCE_BACKEND") or "disabled").strip().lower()
+    raw_investigation = (os.getenv("SENTINELOPS_INVESTIGATION_BACKEND") or "disabled").strip().lower()
+    raw_queue = (os.getenv("SENTINELOPS_QUEUE_BACKEND") or "postgres").strip().lower()
+
+    evidence_backend = raw_evidence if raw_evidence in {"disabled", "aws"} else "disabled"
+    investigation_backend = raw_investigation if raw_investigation in {"disabled", "fake"} else "disabled"
+    queue_backend = raw_queue if raw_queue in {"postgres", "sqs"} else "postgres"
+
+    return {
+        "service": "sentinelops",
+        "version": version,
+        "env": security_settings.env,
+        "incident_management_enabled": True,
+        "event_ingestion_enabled": True,
+        "evidence_collection_enabled": evidence_backend == "aws",
+        "investigation_enabled": investigation_backend == "fake",
+        "background_processing_enabled": False,
+        "demo_mode_enabled": True,
+        "auth_enabled": security_settings.auth_enabled,
+        "rate_limit_enabled": security_settings.rate_limit_enabled,
+        "queue_backend": queue_backend,
+        "evidence_backend": evidence_backend,
+        "investigation_backend": investigation_backend,
+        "investigation_is_real_llm": False,
+        "embedded_worker_enabled": False,
+        "worker_note": "Asynchronous event processing requires separate dispatcher and worker services.",
+    }
 
 
 def _serialize_investigation_run(run: Any) -> dict[str, Any]:
@@ -176,6 +221,45 @@ def create_app(
     def health(session: Session = Depends(session_dependency)) -> JSONResponse:
         return _readiness_response(session)
 
+    # Public non-secret runtime capability endpoint (outside /api/v1/* so every /api/v1/* stays protected).
+    @app.get("/api/system/capabilities")
+    def system_capabilities() -> dict[str, Any]:
+        return _read_runtime_capabilities(security_settings, app.version)
+
+    # Isolated zero-DB demo API for recruiter exploration without API keys.
+    app.include_router(create_demo_router())
+
+    # Single-URL web application routes (static HTML/CSS/JS; zero inline scripts or CDN deps).
+    if _STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    def _serve_page(filename: str) -> FileResponse:
+        page_path = _TEMPLATES_DIR / filename
+        if not page_path.is_file():
+            raise HTTPException(status_code=404, detail={"message": "Page not found"})
+        return FileResponse(page_path, media_type="text/html; charset=utf-8")
+
+    @app.get("/", include_in_schema=False)
+    def ui_landing() -> FileResponse:
+        return _serve_page("landing.html")
+
+    @app.get("/dashboard", include_in_schema=False)
+    def ui_dashboard() -> FileResponse:
+        return _serve_page("dashboard.html")
+
+    @app.get("/incidents", include_in_schema=False)
+    def ui_incidents() -> FileResponse:
+        return _serve_page("incidents.html")
+
+    @app.get("/incidents/{incident_id}", include_in_schema=False)
+    def ui_incident_detail(incident_id: str) -> FileResponse:
+        del incident_id
+        return _serve_page("incident_detail.html")
+
+    @app.get("/ingest", include_in_schema=False)
+    def ui_ingest() -> FileResponse:
+        return _serve_page("ingest.html")
+
     # Centrally protected routers ensure no /api/v1/* route can accidentally become public.
     ingest_router = APIRouter(
         prefix="/api/v1",
@@ -234,6 +318,55 @@ def create_app(
             message="Event already processed" if result.duplicate else "Incident created",
         )
 
+    @read_router.get("/dashboard/summary")
+    def get_dashboard_summary(
+        recent_limit: int = Query(default=5, ge=1, le=20),
+        session: Session = Depends(session_dependency),
+    ) -> dict[str, Any]:
+        try:
+            return service.repository.get_dashboard_summary(session, recent_limit=recent_limit)
+        except Exception as exc:
+            logger.exception("dashboard summary lookup failed")
+            raise HTTPException(status_code=503, detail={"message": "Incident storage unavailable"}) from exc
+
+    @read_router.get("/incidents")
+    def list_incidents(
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        status: IncidentStatusFilter | None = Query(default=None),
+        severity: IncidentSeverityFilter | None = Query(default=None),
+        q: str | None = Query(default=None, max_length=128),
+        sort_by: IncidentSortBy = Query(default="opened_at"),
+        sort_order: SortOrder = Query(default="desc"),
+        session: Session = Depends(session_dependency),
+    ) -> dict[str, Any]:
+        try:
+            items, total = service.repository.list_incidents(
+                session,
+                limit=limit,
+                offset=offset,
+                status=status,
+                severity=severity,
+                query=q,
+                sort_by=sort_by,
+                sort_order=sort_order,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"message": str(exc)}) from exc
+        except Exception as exc:
+            logger.exception("incident list lookup failed")
+            raise HTTPException(status_code=503, detail={"message": "Incident storage unavailable"}) from exc
+        return {
+            "limit": limit,
+            "offset": offset,
+            "total": total,
+            "count": len(items),
+            "has_more": offset + len(items) < total,
+            "sort_by": sort_by,
+            "sort_order": sort_order,
+            "items": items,
+        }
+
     @read_router.get("/incidents/{incident_id}")
     def get_incident(
         incident_id: UUID,
@@ -241,11 +374,22 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             incident, latest_run = evidence_repo.get_incident(session, incident_id)
+            operational: dict[str, Any] = {
+                "processing_status": None,
+                "outbox_status": None,
+                "queue_status": None,
+                "evidence_item_count": 0,
+                "latest_investigation_status": None,
+                "has_investigation_report": False,
+            }
+            if incident is not None:
+                operational = service.repository.get_incident_operational_summary(session, incident)
         except Exception as exc:
             logger.exception("incident lookup failed", extra={"incident_id": str(incident_id)})
             raise HTTPException(status_code=503, detail={"message": "Incident storage unavailable"}) from exc
         if incident is None:
             raise HTTPException(status_code=404, detail={"message": "Incident not found"})
+        capabilities = _read_runtime_capabilities(security_settings, app.version)
         run_summary = None
         if latest_run is not None:
             run_summary = {
@@ -271,6 +415,20 @@ def create_app(
             "severity": incident.severity,
             "status": incident.status,
             "version": incident.version,
+            "processing_status": operational["processing_status"],
+            "outbox_status": operational["outbox_status"],
+            "queue_status": operational["queue_status"],
+            "processing": {
+                "event_status": operational["processing_status"],
+                "outbox_status": operational["outbox_status"],
+                "queue_status": operational["queue_status"],
+                "evidence_collection_available": capabilities["evidence_collection_enabled"],
+                "evidence_collection_status": latest_run.status if latest_run is not None else "none",
+                "evidence_item_count": operational["evidence_item_count"],
+                "investigation_available": capabilities["investigation_enabled"],
+                "investigation_status": operational["latest_investigation_status"] or "none",
+                "has_investigation_report": operational["has_investigation_report"],
+            },
             "opened_at": incident.opened_at.isoformat(),
             "updated_at": incident.updated_at.isoformat(),
             "latest_evidence_run": run_summary,

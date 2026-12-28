@@ -107,6 +107,8 @@ def test_all_api_v1_routes_require_scoped_auth_and_health_stays_public():
     # Missing auth -> 401 on every /api/v1/* route.
     assert client.post("/api/v1/events/cloudwatch", json=_raw_event()).status_code == 401
     for path in (
+        "/api/v1/incidents",
+        "/api/v1/dashboard/summary",
         f"/api/v1/incidents/{inc_id}",
         f"/api/v1/incidents/{inc_id}/evidence",
         f"/api/v1/incidents/{inc_id}/investigations",
