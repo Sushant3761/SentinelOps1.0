@@ -8,9 +8,17 @@
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 - **Repository:** https://github.com/Sushant3761/SentinelOps1.0
-- **Current Production API (Render):** https://sentinelops1-api.onrender.com *(pre-UI deploy; free-tier cold start applies)*
+- **Live Production App (Render):** https://sentinelops1-api.onrender.com *(single-URL UI, isolated Demo Mode, and API; free-tier cold start applies)*
 
 SentinelOps turns raw AWS CloudWatch alarm events into durable, deduplicated incidents backed by a PostgreSQL transactional outbox, lease-safe worker queues, bounded read-only evidence collection, and strictly validated investigation reports. A lightweight single-URL web console (`/` · `/dashboard` · `/incidents` · `/incidents/{id}` · `/ingest`) includes an **isolated in-memory Demo Mode** so anyone can explore the platform safely without API keys or database writes.
+
+---
+
+## Live Screenshot (Isolated Demo Mode)
+
+![SentinelOps Operations Dashboard running in isolated Demo Mode on Render](docs/screenshots/dashboard-demo.png)
+
+*Captured from `https://sentinelops1-api.onrender.com/dashboard` — displaying clearly labeled `DEMO DATA` from the bounded in-memory store with zero API keys and zero production PostgreSQL writes.*
 
 ---
 
@@ -48,13 +56,13 @@ flowchart LR
 
 | Component | Status | Notes |
 |---|---|---|
-| Single-URL Web UI (`/`, `/dashboard`, `/incidents`, `/incidents/{id}`, `/ingest`) | **Implemented & locally verified** | Responsive dark SRE console, strict CSP (`script-src 'self'`), zero inline scripts, zero CDN deps; pending Render deploy |
-| Isolated Demo Mode (`/api/demo/*`) | **Implemented & locally verified** | 5 labeled simulated incidents (`DEMO DATA`) + live bounded submission/deduplication; zero DB writes; pending Render deploy |
-| Public non-secret runtime info (`GET /api/system/capabilities`) | **Implemented & locally verified** | Reports allowlisted backend flags honestly without exposing secrets; pending Render deploy |
+| Single-URL Web UI (`/`, `/dashboard`, `/incidents`, `/incidents/{id}`, `/ingest`) | **Deployed & live-verified on Render** | Responsive dark SRE console, strict CSP (`script-src 'self'`), zero inline scripts, zero CDN deps; verified desktop & mobile with 0 console/CSP errors |
+| Isolated Demo Mode (`/api/demo/*`) | **Deployed & live-verified on Render** | Labeled simulated incidents (`DEMO DATA`) + live bounded submission/deduplication (`accepted` / `duplicate`); zero DB writes |
+| Public non-secret runtime info (`GET /api/system/capabilities`) | **Deployed & live-verified on Render** | Reports allowlisted backend flags honestly without exposing secrets |
 | CloudWatch alarm validation & normalization | **Implemented & tested** | Bounded depth/length/collection checks matching DB column widths |
 | Authenticated REST API — core baseline (`/api/v1/*`) | **Implemented & live-verified on Render** | `POST /events/cloudwatch`, `GET /incidents/{id}`, `.../evidence`, `.../investigations`, `.../investigation`, `GET /investigations/{run_id}` |
-| Authenticated REST API — Phase A/B additions (`/api/v1/*`) | **Implemented & locally verified** | `GET /incidents` (search/filter/sort/paginate), `GET /dashboard/summary`, and enriched `processing` visibility on `GET /incidents/{id}`; pending Render deploy |
-| API security hardening | **Implemented & live-verified (route-aware UI CSP local)** | Fail-closed prod config, scoped constant-time UTF-8 `hmac.compare_digest`, duplicate/non-ASCII header `401`, strict ASCII `Content-Length`, body limits, per-process rate limiter, HSTS; route-aware UI CSP & `/api/demo/*`/`/api/system/*` limits pending Render deploy |
+| Authenticated REST API — Phase A/B additions (`/api/v1/*`) | **Deployed (auth-checked live; PG-tested in CI)** | `GET /incidents` (search/filter/sort/paginate), `GET /dashboard/summary`, and enriched `processing` visibility on `GET /incidents/{id}` (unauthenticated requests verified `401` live; positive queries verified in CI PostgreSQL suite) |
+| API security hardening | **Deployed & live-verified on Render** | Fail-closed prod config, scoped constant-time UTF-8 `hmac.compare_digest`, duplicate/non-ASCII header `401`, strict ASCII `Content-Length`, body limits, per-process rate limiter, HSTS, route-aware UI/API CSP |
 | PostgreSQL persistence & Alembic migrations | **Implemented & live-verified** | Head: `0005_investigation`; backup & isolated restore verified |
 | Transactional outbox, `OutboxDispatcher`, `PostgresQueue`, `EventWorker` | **Implemented & tested** | Active in local Docker Compose; **not deployed as separate workers on Render free tier** |
 | AWS SQS & CloudWatch evidence collectors (`boto3`) | **Implemented — mocked tests only** | Default `disabled`; no live AWS verification claimed |
