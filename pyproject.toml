@@ -32,7 +32,7 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/Sushant3761/SentinelOps"
+Repository = "https://github.com/Sushant3761/SentinelOps1.0"
 
 [tool.setuptools.packages.find]
 where = ["."]

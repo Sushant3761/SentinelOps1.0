@@ -4,7 +4,7 @@ SentinelOps Attribution and Notice
 SentinelOps (`sentinelops/`, its design documentation under `docs/`, and
 standalone repository configuration) is maintained at:
 
-  https://github.com/Sushant3761/SentinelOps
+  https://github.com/Sushant3761/SentinelOps1.0
 
 Upstream / Baseline Provenance (MIT License)
 --------------------------------------------
@@ -40,7 +40,16 @@ repository.
 Authorship & Licensing Clarity
 ------------------------------
 
-Original Beacon baseline work and the preserved MIT license notice are
-attributed to Prashant Thakur and are not claimed as originally authored by
-Sushant. SentinelOps modules under `sentinelops/` have no runtime imports
-from `src/beacon/` and are developed independently as a standalone package.
+Beacon (https://github.com/Prashant-thakur77/Beacon, baseline commit 66a8ea8)
+is the original MIT-licensed upstream baseline. SentinelOps1.0 is the
+independently maintained extracted project, with original SentinelOps
+development maintained by Sushant Singh:
+
+  Copyright (c) 2026 Sushant Singh (SentinelOps1.0 contributions)
+  Copyright (c) 2026 Prashant Thakur (original Beacon baseline)
+
+Upstream attribution and the full MIT license notice remain preserved for any
+applicable inherited material and are not claimed as originally authored by
+Sushant Singh. SentinelOps1.0 makes no ownership claim over upstream Beacon
+code. SentinelOps modules under `sentinelops/` have no runtime imports from
+`src/beacon/` and are developed independently as a standalone package.

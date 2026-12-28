@@ -21,7 +21,7 @@ SentinelOps includes fail-closed API security controls for deployment behind a T
 
 If you discover a security vulnerability in SentinelOps, please do **not** open a public issue with exploit details, credentials, or sensitive payloads.
 
-Instead, report it privately through GitHub Security Advisories for `https://github.com/Sushant3761/SentinelOps` (or contact the repository maintainer directly via GitHub). Include:
+Instead, report it privately through GitHub Security Advisories for `https://github.com/Sushant3761/SentinelOps1.0` (or contact the repository maintainer directly via GitHub). Include:
 
 - A concise description of the vulnerability and affected files
 - Steps or a minimal test case to reproduce the issue
